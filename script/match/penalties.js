@@ -26,19 +26,25 @@ export const startPenaltyShootout = async ({
   let awayKicks = 0;
   let isHomeTurn = true;
 
-  const homeKickers = [...homeActivePlayers].sort(
-    (a, b) => (b.stats?.fin || 50) - (a.stats?.fin || 50),
-  );
-  const awayKickers = [...awayActivePlayers].sort(
-    (a, b) => (b.stats?.fin || 50) - (a.stats?.fin || 50),
-  );
+  // Expulsos não cobram; goleiro é "GOL" nos arquivos de time (antes só
+  // procurava "GL" e usava o primeiro jogador da lista como goleiro).
+  const isGK = (p) => p.aptitude?.[0] === "GL" || p.aptitude?.[0] === "GOL";
+  const homeOnPitch = homeActivePlayers.filter((p) => !p.isExpelled);
+  const awayOnPitch = awayActivePlayers.filter((p) => !p.isExpelled);
+  const byFinishing = (a, b) => (b.stats?.fin || 50) - (a.stats?.fin || 50);
+  const homeKickers = [
+    ...homeOnPitch.filter((p) => !isGK(p)).sort(byFinishing),
+    ...homeOnPitch.filter(isGK),
+  ];
+  const awayKickers = [
+    ...awayOnPitch.filter((p) => !isGK(p)).sort(byFinishing),
+    ...awayOnPitch.filter(isGK),
+  ];
+  if (awayKickers.length === 0) awayKickers.push({ name: "Cobrador adversário", stats: {} });
+  if (homeKickers.length === 0) homeKickers.push({ name: "Cobrador", stats: {} });
 
-  const homeGK =
-    homeActivePlayers.find((p) => p.aptitude?.[0] === "GL") ||
-    homeActivePlayers[0];
-  const awayGK =
-    awayActivePlayers.find((p) => p.aptitude?.[0] === "GL") ||
-    awayActivePlayers[0];
+  const homeGK = homeOnPitch.find(isGK) || homeOnPitch[0] || { name: "o goleiro", stats: {} };
+  const awayGK = awayOnPitch.find(isGK) || awayOnPitch[0] || { name: "o goleiro", stats: {} };
 
   const executePenalty = async () => {
     if (!isSimulationActive) return;
@@ -97,8 +103,9 @@ export const startPenaltyShootout = async ({
     let finished = false;
 
     if (homeKicks <= 5 && awayKicks <= 5) {
-      if (isHomeTurn && diff > awayRem) finished = true;
-      if (!isHomeTurn && -diff > homeRem) finished = true;
+      // Encerra quando um time não alcança mais o outro, seja quem for que bateu
+      if (diff > Math.max(0, awayRem)) finished = true;
+      if (-diff > Math.max(0, homeRem)) finished = true;
       if (homeKicks === 5 && awayKicks === 5 && diff !== 0) finished = true;
     } else if (homeKicks === awayKicks && diff !== 0) {
       finished = true;

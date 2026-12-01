@@ -34,8 +34,41 @@ import {
   formatMoney,
   formatGameDate,
   isTransferWindowOpen,
+  parseGameDate,
+  formatGameDateShort,
+  getPlayerMarketValue,
+  getTransferWindowMonthsLabel,
 } from "../core/appUtils.js";
 import { getFIFAEvent, getSeasonWeek } from "../core/fifaCalendar.js";
+
+/** Divisão da liga em que está o time do usuário (não necessariamente a 1ª). */
+function getUserDivision(leagueData, teamFile) {
+  if (!leagueData) return null;
+  const divs = leagueData.divisions || [leagueData];
+  return (
+    divs.find((d) => (d.table || []).some((t) => t.isUser || t.id === teamFile)) ||
+    divs[0]
+  );
+}
+
+/**
+ * Nome do time a partir do id da tabela (o nome do arquivo, ex.
+ * "afcbournemouth.json"). Antes o id era exibido direto nas notícias.
+ */
+function getLeagueTeamName(leagueData, id) {
+  if (!id) return "";
+  const pools = [];
+  if (leagueData) {
+    (leagueData.divisions || [leagueData]).forEach((d) => pools.push(d.table || []));
+    if (leagueData.cup?.teams) pools.push(leagueData.cup.teams);
+    if (leagueData.continentalCup?.teams) pools.push(leagueData.continentalCup.teams);
+  }
+  for (const pool of pools) {
+    const t = pool.find((x) => x.id === id);
+    if (t && t.name) return normalizeTeamName(t.name);
+  }
+  return normalizeTeamName(String(id).replace(/\.json$/i, ""));
+}
 
 // Função tradutora para limpar mensagens velhas corrompidas salvas no Banco de Dados
 const fixEncoding = (str) => {
@@ -221,7 +254,7 @@ export function renderBench(reservas, benchSortValue) {
           : "var(--danger)";
     res.className = "reserve-item";
     res.dataset.id = p.id;
-    res.innerHTML = `<div style="display: flex; justify-content: space-between; width: 100%; align-items: center; position: relative;">${mStatusHtml}<span style="font-size: 0.65rem; background: #222; padding: 2px 4px; border-radius: 4px; border: 1px solid #444; font-weight: 800; margin-left: ${mStatusHtml ? "12px" : "0"};">${p.aptitude?.[0] || "??"}</span><div style="display: flex; align-items: center; gap: 4px;">${getFormHTML(p.form)} <span style="background: ${getRatingColor(pRating)}; color: #000; font-size: 0.7rem; font-weight: 900; padding: 2px 4px; border-radius: 4px;">${pRating.toFixed(1)}</span></div></div><svg class="player-silhouette" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg><div style="margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; width: 100%;"><strong>${p.name}</strong></div><div style="width: 90%; height: 5px; background: rgba(0,0,0,0.6); border: 1px solid rgba(0,0,0,0.8); border-radius: 2px; overflow: hidden; margin: 6px auto;"><div style="height: 100%; width: ${fitLevel}%; background: ${fitColor}; transition: width 0.3s ease;"></div></div><div style="font-size: 0.6rem; color: #888; margin-top: 2px;">Nº ${p.number} | ${p.age || "--"}A | <span style="color:var(--accent); font-weight:bold;">${formatMoney(p.marketValue || 0)}</span></div>`;
+    res.innerHTML = `<div style="display: flex; justify-content: space-between; width: 100%; align-items: center; position: relative;">${mStatusHtml}<span style="font-size: 0.65rem; background: #222; padding: 2px 4px; border-radius: 4px; border: 1px solid #444; font-weight: 800; margin-left: ${mStatusHtml ? "12px" : "0"};">${p.aptitude?.[0] || "??"}</span><div style="display: flex; align-items: center; gap: 4px;">${getFormHTML(p.form)} <span style="background: ${getRatingColor(pRating)}; color: #000; font-size: 0.7rem; font-weight: 900; padding: 2px 4px; border-radius: 4px;">${pRating.toFixed(1)}</span></div></div><svg class="player-silhouette" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg><div style="margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; width: 100%;"><strong>${p.name}</strong></div><div style="width: 90%; height: 5px; background: rgba(0,0,0,0.6); border: 1px solid rgba(0,0,0,0.8); border-radius: 2px; overflow: hidden; margin: 6px auto;"><div style="height: 100%; width: ${fitLevel}%; background: ${fitColor}; transition: width 0.3s ease;"></div></div><div style="font-size: 0.6rem; color: #888; margin-top: 2px;">Nº ${p.number} | ${p.age || "--"}A | <span style="color:var(--accent); font-weight:bold;">${formatMoney(getPlayerMarketValue(p))}</span></div>`;
     res.onclick = () => openMenu(p.id);
     benchFragment.appendChild(res);
   });
@@ -699,7 +732,11 @@ export async function getNewsList(info, includeArchived = false) {
 
   // 0. HistÃ³rico de Partidas (Ãºltimas 3)
   if (history && history.length > 0) {
-    const lastMatches = history.slice(-3).reverse();
+    // Jogos de seleções (Data FIFA) não são do clube
+    const lastMatches = history
+      .filter((m) => m.result === "V" || m.result === "E" || m.result === "D")
+      .slice(-3)
+      .reverse();
     lastMatches.forEach((m, i) => {
       let resColor = "var(--warning)";
       let resIcon = "minus-circle";
@@ -722,6 +759,9 @@ export async function getNewsList(info, includeArchived = false) {
             ? "Continental"
             : "Liga Nacional";
       const scoreDisplay = m.score || `${m.home} vs ${m.away}`;
+      const teamName = info.teamName || "Seu Time";
+      const homeName = m.home || teamName;
+      const awayName = m.away || m.oppTeam || "Adversário";
 
       news.push({
         id: `match-${m.timestamp || i}`,
@@ -729,8 +769,8 @@ export async function getNewsList(info, includeArchived = false) {
         icon: resIcon,
         color: resColor,
         title: `${resText}: ${scoreDisplay}`,
-        desc: `Pós-jogo: ${m.home || "Seu Time"} vs ${m.away || "Adversário"} (${compName}).`,
-        longDesc: `Prezado Treinador,<br><br>A partida válida pela <strong>${compName}</strong> entre <strong>${m.home || "Seu Time"}</strong> e <strong>${m.away || "Adversário"}</strong> terminou em <strong>${scoreDisplay}</strong>.<br><br>Nossa análise indica que a equipe se comportou de forma ${m.result === "V" ? "excelente, com grande entrega coletiva" : m.result === "D" ? "abaixo do esperado, precisamos revisar os pontos táticos" : "regular, com equilíbrio entre os times"}. O placar de <strong>${scoreDisplay}</strong> reflete o que vimos em campo.<br><br>Seguimos focados na preparação para o próximo compromisso.`,
+        desc: `Pós-jogo: ${homeName} vs ${awayName} (${compName}).`,
+        longDesc: `Prezado Treinador,<br><br>A partida válida pela <strong>${compName}</strong> entre <strong>${homeName}</strong> e <strong>${awayName}</strong> terminou em <strong>${scoreDisplay}</strong>.<br><br>Nossa análise indica que a equipe se comportou de forma ${m.result === "V" ? "excelente, com grande entrega coletiva" : m.result === "D" ? "abaixo do esperado, precisamos revisar os pontos táticos" : "regular, com equilíbrio entre os times"}. O placar de <strong>${scoreDisplay}</strong> reflete o que vimos em campo.<br><br>Seguimos focados na preparação para o próximo compromisso.`,
         actionLabel: "VER TABELA",
         actionView: "league",
       });
@@ -778,19 +818,19 @@ export async function getNewsList(info, includeArchived = false) {
       actionView: "dashboard",
     });
   } else if (leagueData && !leagueData.finished) {
-    const round =
-      leagueData.divisions?.[0]?.rounds?.[leagueData.currentRound - 1];
+    const userDiv = getUserDivision(leagueData, info.teamFile);
+    const round = userDiv?.rounds?.[leagueData.currentRound - 1];
     const userMatch = round?.find(
       (m) => m.home === info.teamFile || m.away === info.teamFile,
     );
     if (userMatch) {
       const opponent =
         userMatch.home === info.teamFile
-          ? normalizeTeamName(userMatch.away)
-          : normalizeTeamName(userMatch.home);
+          ? getLeagueTeamName(leagueData, userMatch.away)
+          : getLeagueTeamName(leagueData, userMatch.home);
       const stadium =
         userMatch.home === info.teamFile ? "em casa" : "fora de casa";
-      const leagueName = leagueData.divisions[0].name;
+      const leagueName = normalizeTeamName(userDiv.name);
       news.push({
         id: `next-match-${leagueData.currentRound}`,
         type: "match",
@@ -875,7 +915,7 @@ export async function getNewsList(info, includeArchived = false) {
   }
 
   // 6. Janela de TransferÃªncias
-  const isWindow = isTransferWindowOpen(info.currentDate, info.calendarType);
+  const isWindow = isTransferWindowOpen(info.currentDate, info.calendarType || "eu");
   if (isWindow) {
     news.push({
       id: "market-window-open",
@@ -907,12 +947,17 @@ export async function getNewsList(info, includeArchived = false) {
   return news.filter((n) => !archived.includes(n.id));
 }
 
+let _newsFeedToken = 0;
 async function renderNewsFeed(info) {
   const feed = document.getElementById("newsFeed");
   if (!feed) return;
-  feed.innerHTML = "";
+  // Várias chamadas simultâneas limpavam o feed antes do await e depois
+  // todas adicionavam itens: as notícias apareciam repetidas 2-3 vezes.
+  const token = ++_newsFeedToken;
 
   const news = await getNewsList(info);
+  if (token !== _newsFeedToken) return;
+  feed.innerHTML = "";
 
   if (news.length === 0) {
     feed.innerHTML = `<div style="text-align: center; color: #444; padding: 40px; font-size: 0.8rem;">Sem novas mensagens no momento.</div>`;
@@ -1157,7 +1202,7 @@ async function renderCalendar(info) {
   const title = document.getElementById("calendarMonthTitle");
   if (!grid || !title || !info.currentDate) return;
 
-  const date = new Date(info.currentDate);
+  const date = parseGameDate(info.currentDate);
   const year = date.getFullYear();
   const month = date.getMonth(); // 0-11
   const today = date.getDate();
@@ -1177,6 +1222,7 @@ async function renderCalendar(info) {
       if (mIdx === month && y === year) {
         matchEvents[d] = {
           opponent: m.oppTeam || (m.home === info.teamName ? m.away : m.home),
+          isFifa: m.result === "FIFA",
           result: m.result,
           isPast: true,
         };
@@ -1189,13 +1235,11 @@ async function renderCalendar(info) {
     const userFile = info.teamFile;
     const currentRound = leagueData.currentRound || 1;
     // Tenta pegar a primeira divisão ou o objeto raiz
-    const rounds = leagueData.divisions
-      ? leagueData.divisions[0].rounds
-      : leagueData.rounds || [];
+    const rounds = getUserDivision(leagueData, userFile)?.rounds || [];
 
     for (let r = currentRound; r <= rounds.length; r++) {
       const weekDiff = r - currentRound;
-      const matchDate = new Date(info.currentDate);
+      const matchDate = parseGameDate(info.currentDate);
       matchDate.setDate(matchDate.getDate() + weekDiff * 7);
 
       if (matchDate.getMonth() === month && matchDate.getFullYear() === year) {
@@ -1210,8 +1254,8 @@ async function renderCalendar(info) {
               matchEvents[d] = {
                 opponent:
                   userMatch.home === userFile
-                    ? userMatch.awayName
-                    : userMatch.homeName,
+                    ? getLeagueTeamName(leagueData, userMatch.away)
+                    : getLeagueTeamName(leagueData, userMatch.home),
                 isFuture: true,
               };
             }
@@ -1378,6 +1422,38 @@ async function renderCalendar(info) {
   }
 }
 
+/**
+ * Conclui a venda de um jogador do elenco: remove do elenco, credita o valor,
+ * registra a transação na data do jogo e descarta TODAS as propostas por ele
+ * (antes as outras propostas continuavam ativas e o jogador podia ser
+ * "vendido" de novo).
+ */
+async function completePlayerSale(coach, playerId, value, buyer) {
+  const idx = squad.findIndex((p) => p.id === playerId);
+  if (idx === -1) {
+    coach.proposals = (coach.proposals || []).filter((x) => x.playerId !== playerId);
+    await Storage.saveCoachInfo(coach);
+    return null;
+  }
+  const [player] = squad.splice(idx, 1);
+  coach.budget = (coach.budget || 0) + value;
+  if (!coach.transactions) coach.transactions = [];
+  coach.transactions.push({
+    type: "revenue",
+    desc: `Venda de ${player.name} para ${buyer}`,
+    amount: value,
+    date: coach.currentDate
+      ? formatGameDateShort(coach.currentDate)
+      : new Date().toLocaleDateString("pt-BR"),
+  });
+  coach.proposals = (coach.proposals || []).filter((x) => x.playerId !== playerId);
+  await Storage.saveCoachInfo(coach);
+  const { saveToLocal, ensureCaptain: ensureCap } = await import("../core/appCore.js");
+  ensureCap();
+  saveToLocal();
+  return player;
+}
+
 export async function renderProposals(
   info,
   containerId = "proposalsList",
@@ -1437,20 +1513,16 @@ export async function renderProposals(
         "btn-primary",
       );
       if (confirm) {
-        // 1. Dar dinheiro
-        coach.budget += prop.value;
-        // 2. Remover Proposta
-        coach.proposals = coach.proposals.filter((x) => x.id !== id);
-        // 3. Remover Jogador do Elenco
-        const { squad, saveToLocal } = await import("../core/appCore.js");
-        const idx = squad.findIndex((p) => p.id === prop.playerId);
-        if (idx !== -1) {
-          squad.splice(idx, 1);
-          saveToLocal();
-        }
-        await Storage.saveCoachInfo(coach);
+        const sold = await completePlayerSale(coach, prop.playerId, prop.value, prop.from);
         renderApp();
-        showCustomModal("Transferência concretizada!", "alert", "btn-primary");
+        updateDashboardCoach(coach);
+        showCustomModal(
+          sold
+            ? `Transferência concretizada! ${formatMoney(prop.value)} adicionados ao orçamento.`
+            : "Este jogador não está mais no elenco. A proposta foi descartada.",
+          "alert",
+          "btn-primary",
+        );
       }
     };
   });
@@ -1459,9 +1531,10 @@ export async function renderProposals(
     btn.onclick = async () => {
       const id = parseInt(btn.dataset.id);
       const coach = await Storage.getCoachInfo();
-      coach.proposals = coach.proposals.filter((x) => x.id !== id);
+      coach.proposals = (coach.proposals || []).filter((x) => x.id !== id);
       await Storage.saveCoachInfo(coach);
       renderApp();
+      updateDashboardCoach(coach);
     };
   });
 
@@ -1550,7 +1623,7 @@ export async function renderPlayerDetail(playerId) {
             <div style="display: flex; flex-direction: column; gap: 20px;">
               <div>
                 <label style="color: #444; font-size: 0.65rem; text-transform: uppercase; display: block; margin-bottom: 5px;">Valor de Mercado</label>
-                <div style="color: var(--accent); font-size: 1.6rem; font-weight: 900;">${formatMoney(p.marketValue || 0)}</div>
+                <div style="color: var(--accent); font-size: 1.6rem; font-weight: 900;">${formatMoney(getPlayerMarketValue(p))}</div>
               </div>
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
                 <div>
@@ -1569,7 +1642,7 @@ export async function renderPlayerDetail(playerId) {
                 </div>
                 <div>
                   <label style="color: #444; font-size: 0.6rem; text-transform: uppercase;">Salário</label>
-                  <div style="color: #fff; font-size: 0.85rem; font-weight: bold; margin-top: 2px;">${formatMoney((p.marketValue || 0) * 0.005)} /mês</div>
+                  <div style="color: #fff; font-size: 0.85rem; font-weight: bold; margin-top: 2px;">${formatMoney(getPlayerMarketValue(p) * 0.005)} /mês</div>
                 </div>
               </div>
               <div>
@@ -1697,9 +1770,14 @@ export async function renderNegotiation(
     return;
   }
 
-  const proposal = propId ? coach.proposals.find((p) => p.id === propId) : null;
-  const ovr = player.ovr || player.rating || 75;
-  const initialValue = proposal ? proposal.value : player.marketValue || 0;
+  const proposal = propId ? (coach.proposals || []).find((p) => p.id === propId) : null;
+  const ovr = parseFloat(player.ovr || player.rating) || 75;
+  // Muitos jogadores não têm marketValue salvo: sem isso o slider ia de €0 a €0
+  const marketValue = getPlayerMarketValue(player);
+  player.marketValue = marketValue;
+  const initialValue = proposal ? proposal.value : marketValue;
+  const sliderMin = Math.max(50000, Math.round(initialValue * 0.5));
+  const sliderMax = Math.max(sliderMin + 50000, Math.round(initialValue * 2));
 
   container.innerHTML = `
     <div style="padding: 30px; max-width: 1400px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; gap: 25px;">
@@ -1738,11 +1816,11 @@ export async function renderNegotiation(
                 </div>
                 <div style="display: flex; justify-content: space-between; font-size: 0.8rem;">
                   <span style="color: #666;">Valor de Mercado</span>
-                  <span style="color: var(--accent); font-weight: bold;">${formatMoney(player.marketValue || 0)}</span>
+                  <span style="color: var(--accent); font-weight: bold;">${formatMoney(marketValue)}</span>
                 </div>
                 <div style="display: flex; justify-content: space-between; font-size: 0.8rem;">
                   <span style="color: #666;">Clube Atual</span>
-                  <span style="color: #fff; font-weight: bold;">${isBuying ? player.clubName || "Externo" : coach.teamName}</span>
+                  <span style="color: #fff; font-weight: bold;">${isBuying ? normalizeTeamName(player.clubName) || "Externo" : normalizeTeamName(coach.teamName)}</span>
                 </div>
               </div>
             </div>
@@ -1751,7 +1829,7 @@ export async function renderNegotiation(
           <div style="background: #111; border: 1px solid #222; border-radius: 15px; padding: 20px;">
             <h3 style="color: #fff; font-size: 0.75rem; margin-bottom: 15px; text-transform: uppercase; letter-spacing: 1px; color: #555;">Último Desempenho</h3>
             <div style="display: flex; gap: 8px;">
-               ${(player.ratingHistory || []).map((r) => `<div style="background: ${getRatingColor(r)}; color: #000; width: 35px; height: 35px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 0.8rem;">${r.toFixed(1)}</div>`).join("")}
+               ${(player.ratingHistory || []).map((r) => (r > 10 ? r / 10 : r)).map((r) => `<div style="background: ${getRatingColor(r * 10)}; color: #000; width: 35px; height: 35px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 0.8rem;">${r.toFixed(1)}</div>`).join("")}
             </div>
           </div>
         </div>
@@ -1780,10 +1858,10 @@ export async function renderNegotiation(
             
             <div style="margin-bottom: 30px;">
               <label style="display: block; font-size: 0.65rem; color: #666; margin-bottom: 15px; font-weight: 800; text-transform: uppercase;">Ajustar Valor (OFERTA)</label>
-              <input type="range" id="negValueSlider" min="${initialValue * 0.5}" max="${initialValue * 2}" step="50000" value="${initialValue}" style="width: 100%; height: 6px; background: #222; border-radius: 5px; outline: none; cursor: pointer; accent-color: var(--accent);">
+              <input type="range" id="negValueSlider" min="${sliderMin}" max="${sliderMax}" step="50000" value="${initialValue}" style="width: 100%; height: 6px; background: #222; border-radius: 5px; outline: none; cursor: pointer; accent-color: var(--accent);">
               <div style="display: flex; justify-content: space-between; margin-top: 10px; font-size: 0.65rem; color: #444;">
-                <span>Min: ${formatMoney(initialValue * 0.5)}</span>
-                <span>Max: ${formatMoney(initialValue * 2)}</span>
+                <span>Min: ${formatMoney(sliderMin)}</span>
+                <span>Max: ${formatMoney(sliderMax)}</span>
               </div>
             </div>
 
@@ -1798,7 +1876,11 @@ export async function renderNegotiation(
                 <button id="negSubmitBtn" class="btn-primary" style="padding: 15px; font-weight: 900; letter-spacing: 1px; font-size: 0.9rem;">ENVIAR OFERTA</button>
               `
               }
-              <button id="negCounterBtn" style="background: transparent; border: 1px solid #333; color: #fff; padding: 12px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 0.8rem;">FAZER CONTRA-PROPOSTA</button>
+              ${
+                !isBuying && proposal
+                  ? `<button id="negCounterBtn" style="background: transparent; border: 1px solid #333; color: #fff; padding: 12px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 0.8rem;">FAZER CONTRA-PROPOSTA</button>`
+                  : ""
+              }
             </div>
           </div>
 
@@ -1832,19 +1914,7 @@ export async function renderNegotiation(
         "btn-primary",
       );
       if (confirm) {
-        const idx = squad.findIndex((p) => p.id === player.id);
-        if (idx !== -1) squad.splice(idx, 1);
-        coach.budget += proposal.value;
-        if (!coach.transactions) coach.transactions = [];
-        coach.transactions.push({
-          type: "revenue",
-          desc: `Venda de ${player.name} para ${proposal.from}`,
-          amount: proposal.value,
-          date: new Date().toLocaleDateString("pt-BR"),
-        });
-        coach.proposals = coach.proposals.filter((p) => p.id !== propId);
-        await Storage.saveCoachInfo(coach);
-        import("../core/appCore.js").then((m) => m.saveToLocal());
+        await completePlayerSale(coach, player.id, proposal.value, proposal.from);
         showCustomModal(
           `Venda concluída! O saldo do clube agora é ${formatMoney(coach.budget)}`,
           "alert",
@@ -1869,6 +1939,52 @@ export async function renderNegotiation(
     };
   }
 
+  // Contra-proposta (venda): antes o botão não fazia nada
+  const counterBtn = document.getElementById("negCounterBtn");
+  if (counterBtn && proposal) {
+    counterBtn.onclick = async () => {
+      const asked = parseInt(slider.value);
+      if (asked <= proposal.value) {
+        showCustomModal(
+          `Sua contra-proposta é menor ou igual à oferta atual de ${formatMoney(proposal.value)}. Use "Aceitar proposta" ou aumente o valor.`,
+          "alert",
+          "btn-warning",
+        );
+        return;
+      }
+      // Quanto mais acima da oferta (e do valor de mercado), menor a chance
+      const ratio = asked / Math.max(proposal.value, marketValue * 0.9);
+      const acceptChance = Math.max(0, Math.min(0.9, 1.6 - ratio));
+      const walkAwayChance = Math.max(0.1, Math.min(0.8, ratio - 1));
+      const roll = Math.random();
+      if (roll < acceptChance) {
+        proposal.value = asked;
+        await Storage.saveCoachInfo(coach);
+        showCustomModal(
+          `O <strong>${proposal.from}</strong> aceitou pagar <strong>${formatMoney(asked)}</strong>! Confirme a venda para concluir.`,
+          "alert",
+          "btn-primary",
+        );
+        renderNegotiation(player.id, propId, false);
+      } else if (roll < acceptChance + walkAwayChance) {
+        coach.proposals = (coach.proposals || []).filter((p) => p.id !== propId);
+        await Storage.saveCoachInfo(coach);
+        showCustomModal(
+          `O <strong>${proposal.from}</strong> achou o valor alto demais e encerrou as negociações.`,
+          "alert",
+          "btn-danger",
+        );
+        window.switchMainView("inbox");
+      } else {
+        showCustomModal(
+          `O <strong>${proposal.from}</strong> recusou ${formatMoney(asked)}, mas mantém a oferta de ${formatMoney(proposal.value)}.`,
+          "alert",
+          "btn-warning",
+        );
+      }
+    };
+  }
+
   const submitBtn = document.getElementById("negSubmitBtn");
   if (submitBtn) {
     submitBtn.onclick = async () => {
@@ -1887,10 +2003,25 @@ export async function renderNegotiation(
         "btn-primary",
       );
       if (confirm) {
+        const signedKey = player.clubFile ? `${player.clubFile}#${player.id}` : null;
+        if (signedKey && (coach.signedPlayers || []).includes(signedKey)) {
+          showCustomModal(
+            `${player.name} já foi contratado pelo seu clube.`,
+            "alert",
+            "btn-warning",
+          );
+          return;
+        }
+        if (!isTransferWindowOpen(coach.currentDate, coach.calendarType || "eu")) {
+          showCustomModal(
+            `<strong>Janela de Transferências Fechada!</strong><br><br>As negociações só são permitidas em ${getTransferWindowMonthsLabel(coach.calendarType || "eu")}.`,
+            "alert",
+            "btn-danger",
+          );
+          return;
+        }
         const successChance =
-          offerValue >= player.marketValue
-            ? 0.9
-            : (offerValue / player.marketValue) * 0.8;
+          offerValue >= marketValue ? 0.9 : (offerValue / marketValue) * 0.8;
         if (Math.random() < successChance) {
           coach.budget -= offerValue;
           if (!coach.transactions) coach.transactions = [];
@@ -1898,20 +2029,45 @@ export async function renderNegotiation(
             type: "expense",
             desc: `Contratação de ${player.name} (${player.clubName || "Livre"})`,
             amount: offerValue,
-            date: new Date().toLocaleDateString("pt-BR"),
+            date: coach.currentDate
+              ? formatGameDateShort(coach.currentDate)
+              : new Date().toLocaleDateString("pt-BR"),
           });
+          if (signedKey) {
+            if (!coach.signedPlayers) coach.signedPlayers = [];
+            coach.signedPlayers.push(signedKey);
+          }
           await Storage.saveCoachInfo(coach);
           const newId =
             squad.length > 0 ? Math.max(...squad.map((x) => x.id)) + 1 : 1;
+          // Limpa campos auxiliares da busca e dados do clube anterior
+          const {
+            computedOvr,
+            computedMarketValue,
+            clubFile,
+            ...cleanPlayer
+          } = player;
           const newPlayer = {
-            ...player,
+            ...cleanPlayer,
             id: newId,
             status: "reserva",
             matchStatus: "normal",
             captain: false,
+            fitness: 100,
+            form: 0,
+            transferStatus: "none",
+            marketValue,
+            contractMonths: 36,
+            number: (() => {
+              const used = new Set(squad.map((x) => x.number));
+              if (player.number && !used.has(player.number)) return player.number;
+              for (let n = 2; n < 100; n++) if (!used.has(n)) return n;
+              return 99;
+            })(),
           };
           squad.push(newPlayer);
-          import("../core/appCore.js").then((m) => m.saveToLocal());
+          const { saveToLocal } = await import("../core/appCore.js");
+          saveToLocal();
           showCustomModal(
             `<strong>OFERTA ACEITA!</strong><br><br>${player.name} já está integrado ao seu elenco.`,
             "alert",

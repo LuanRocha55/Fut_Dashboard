@@ -64,9 +64,10 @@ export const getAutoLeagueType = async () => {
 
   const ln = userTeamInfo.league.toLowerCase();
   if (ln.includes("premier") || ln.includes("england")) return "en";
-  if (ln.includes("liga") || ln.includes("spain")) return "es";
-  if (ln.includes("serie a") || ln.includes("italy")) return "it";
+  // "Bundesliga" contém "liga": precisa ser testada antes da LaLiga
   if (ln.includes("bundesliga") || ln.includes("germany")) return "de";
+  if (ln.includes("serie a") || ln.includes("italy")) return "it";
+  if (ln.includes("laliga") || ln.includes("la liga") || ln.includes("spain")) return "es";
   if (ln.includes("ligue 1") || ln.includes("france")) return "fr";
   return "br";
 };

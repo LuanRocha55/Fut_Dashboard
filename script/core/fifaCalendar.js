@@ -2,14 +2,20 @@
  * fifaCalendar.js - Módulo de gerenciamento de Datas FIFA e Torneios de Seleções
  */
 
+import { parseGameDate, normalizeCalendarType } from "./appUtils.js";
+
+// Aceita tanto "br"/"eu" (gravado no coachInfo) quanto "brazil"/"southam"/"europe".
+const isSouthAmCalendar = (calendarType) =>
+  normalizeCalendarType(calendarType) === "br";
+
 export function getSeasonWeek(currentDateStr, calendarType = "europe") {
   if (!currentDateStr) return 1;
-  const d = new Date(currentDateStr);
+  const d = parseGameDate(currentDateStr);
   const year = d.getFullYear();
   let startYear = year;
   
   let startDate;
-  const isSouthAm = calendarType === "brazil" || calendarType === "southam";
+  const isSouthAm = isSouthAmCalendar(calendarType);
   
   if (isSouthAm) {
     // Sul-americano: temporada começa em 1º de Janeiro do ano atual
@@ -30,7 +36,7 @@ export function getSeasonWeek(currentDateStr, calendarType = "europe") {
 
 export function getFIFAEvent(currentDateStr, calendarType = "europe") {
   const week = getSeasonWeek(currentDateStr, calendarType);
-  const isSouthAm = calendarType === "brazil" || calendarType === "southam";
+  const isSouthAm = isSouthAmCalendar(calendarType);
   
   if (isSouthAm) {
     // Calendário Sul-Americano
