@@ -561,7 +561,10 @@ export async function finalizeCareerSetup(selectedTeam) {
     const teamOvr = selectedTeam.ovr || 75;
     const initialBudget = getStartingBudget(teamOvr);
 
-    const isBr = selectedTeam.league && selectedTeam.league.includes("Brasileir");
+    // Clubes sul-americanos usam o calendário de janeiro a dezembro
+    const isBr = /brasileir|brasil|libertadores|sudamericana|conmebol/i.test(
+      selectedTeam.league || "",
+    );
     const calendarType = isBr ? "br" : "eu";
 
     const coachData = {

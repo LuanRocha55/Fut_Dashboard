@@ -6,7 +6,7 @@ import {
   getFormHTML,
 } from "./uiGraphics.js";
 import { openMenu, setEditMode } from "../player/playerEditor.js";
-import { normalizeStr, formatMoney } from "../core/appUtils.js";
+import { normalizeStr, formatMoney, getPlayerMarketValue } from "../core/appUtils.js";
 
 export let isTableView = false;
 export let tableSortCol = "rating";
@@ -143,8 +143,8 @@ export function renderTable() {
         valB = b.status;
         break;
       case "marketValue":
-        valA = a.marketValue || 0;
-        valB = b.marketValue || 0;
+        valA = getPlayerMarketValue(a);
+        valB = getPlayerMarketValue(b);
         break;
       case "pos":
         valA = ALL_POSITIONS.indexOf(a.aptitude?.[0]);
@@ -202,7 +202,7 @@ export function renderTable() {
         </span>
       </td>
       <td style="text-align: center; color: var(--accent); font-weight: 800; font-size: 0.85rem;">
-        ${formatMoney(p.marketValue || 0)}
+        ${formatMoney(getPlayerMarketValue(p))}
       </td>
     `;
     tr.onclick = (e) => {

@@ -1,6 +1,13 @@
 import { Storage } from "./appStorage.js";
 import { showCustomModal } from "../ui/uiModal.js";
-import { calculateMarketValue, isTransferWindowOpen } from "./appUtils.js";
+import {
+  calculateMarketValue,
+  isTransferWindowOpen,
+  getPlayerMarketValue,
+  parseGameDate,
+  toGameDateStr,
+  formatGameDateShort,
+} from "./appUtils.js";
 import { dbgToast } from "../ui/uiUtils.js";
 
 export let squad = [];
@@ -97,15 +104,47 @@ export function healSquad() {
   return updated;
 }
 
-export function registerMatchResult(homeTeam, awayTeam, homeScore, awayScore) {
+/**
+ * Atualiza os dados da partida (nome do clube do usuário, competição).
+ * Antes `matchInfo` nunca era preenchido e o placar mostrava "Seu Time".
+ */
+export function setMatchInfo(info = {}) {
+  Object.assign(matchInfo, info);
+}
+
+/**
+ * Registra o resultado no histórico e salva no Storage.
+ * `userScore`/`oppScore` são sempre do ponto de vista do usuário;
+ * `isHome` define a ordem mandante x visitante exibida.
+ */
+export async function registerMatchResult(
+  userTeam,
+  oppTeam,
+  userScore,
+  oppScore,
+  { isHome = true, compType = "league", gameDate = null } = {},
+) {
+  const stored = (await Storage.getMatchHistory()) || matchHistory || [];
+  matchHistory = Array.isArray(stored) ? stored : [];
+  const home = isHome ? userTeam : oppTeam;
+  const away = isHome ? oppTeam : userTeam;
+  const homeScore = isHome ? userScore : oppScore;
+  const awayScore = isHome ? oppScore : userScore;
   matchHistory.push({
-    home: homeTeam,
-    away: awayTeam,
-    score: `${homeScore} - ${awayScore}`,
-    result: homeScore > awayScore ? "V" : homeScore === awayScore ? "E" : "D",
-    date: new Date().toLocaleDateString("pt-BR"),
+    home,
+    away,
+    oppTeam,
+    isHome,
+    compType,
+    score: `${home} ${homeScore} x ${awayScore} ${away}`,
+    result: userScore > oppScore ? "V" : userScore === oppScore ? "E" : "D",
+    date: gameDate
+      ? formatGameDateShort(gameDate)
+      : new Date().toLocaleDateString("pt-BR"),
     timestamp: Date.now(),
   });
+  if (matchHistory.length > 100) matchHistory = matchHistory.slice(-100);
+  await Storage.saveMatchHistory(matchHistory);
 }
 
 export async function applyMatchResults(
@@ -120,6 +159,21 @@ export async function applyMatchResults(
 ) {
   let updated = false;
   const squadMap = new Map(squad.map(p => [p.id, p]));
+
+  // Cumprimento de suspensões e recuperação de lesões de jogos anteriores.
+  // Antes o jogador ficava suspenso/lesionado para sempre (até usar "curar elenco").
+  squad.forEach((p) => {
+    if (p.matchStatus === "red" || p.matchStatus === "injury") {
+      const key = p.matchStatus === "red" ? "suspensionGames" : "injuryGames";
+      const left = (p[key] ?? 1) - 1;
+      if (left <= 0) {
+        p.matchStatus = "normal";
+        delete p[key];
+      } else {
+        p[key] = left;
+      }
+    }
+  });
 
   squad.forEach((p) => {
     if (!p.compStats) p.compStats = {};
@@ -138,29 +192,41 @@ export async function applyMatchResults(
     if (playersFitness && playersFitness[p.id] !== undefined) {
       currentFit = playersFitness[p.id];
     }
-    p.fitness = Math.min(100, currentFit + 5); // Recuperação base por jogo (dias reais serão passados pelo calendário)
+    // Uma semana se passa entre os jogos: quem jogou recupera parte do
+    // desgaste, quem ficou de fora recupera bem mais.
+    const played = playersFitness && playersFitness[p.id] !== undefined &&
+      playerRatings && playerRatings[p.id] !== undefined;
+    p.fitness = Math.min(100, Math.round(currentFit + (played ? 25 : 35)));
     updated = true;
 
     // Atualiza a forma/moral e recalcula OVR
     if (playerRatings && playerRatings[p.id] !== undefined) {
-      p.lastMatchRating = playerRatings[p.id];
+      // Notas são na escala 0-10. Proteção contra a escala antiga (30-100),
+      // que fazia todo jogador ganhar forma máxima depois de 2 jogos.
+      let matchRating = playerRatings[p.id];
+      if (matchRating > 10) matchRating = matchRating / 10;
+      matchRating = Math.round(matchRating * 10) / 10;
+
+      p.lastMatchRating = matchRating;
       if (!p.ratingHistory) p.ratingHistory = [];
-      p.ratingHistory.push(playerRatings[p.id]);
+      p.ratingHistory.push(matchRating);
       if (p.ratingHistory.length > 5) p.ratingHistory.shift();
-      
+
       p.matchesPlayed = (p.matchesPlayed || 0) + 1;
-      p.sumRatings = (p.sumRatings || 0) + playerRatings[p.id];
+      p.sumRatings = (p.sumRatings || 0) + matchRating;
       p.avgRating = p.sumRatings / p.matchesPlayed;
 
       // Stats da Competição
       p.compStats[compType].matches++;
-      p.compStats[compType].sumRatings += playerRatings[p.id];
+      p.compStats[compType].sumRatings += matchRating;
 
       let currentForm = p.form !== undefined ? p.form : 0;
-      if (playerRatings[p.id] >= 8.5)
+      if (matchRating >= 8.0)
         currentForm = Math.min(2, currentForm + 1);
-      else if (playerRatings[p.id] <= 5.0)
+      else if (matchRating <= 5.5)
         currentForm = Math.max(-2, currentForm - 1);
+      else if (currentForm !== 0)
+        currentForm += currentForm > 0 ? -1 : 1; // Forma volta ao normal aos poucos
 
       p.form = currentForm;
       const isGK = p.aptitude && p.aptitude[0] === "GOL";
@@ -197,11 +263,13 @@ export async function applyMatchResults(
       if (c.type === "red") {
         p.matchStatus = "red";
         p.status = "reserva";
+        p.suspensionGames = 1;
       } else if (c.type === "yellow") {
         p.yellowCards = (p.yellowCards || 0) + 1;
         if (p.yellowCards >= 3) {
           p.matchStatus = "red";
           p.status = "reserva";
+          p.suspensionGames = 1;
           p.yellowCards = 0;
         }
       }
@@ -214,6 +282,7 @@ export async function applyMatchResults(
     if (p) {
       p.matchStatus = "injury";
       p.status = "reserva";
+      p.injuryGames = 1 + Math.floor(Math.random() * 3);
       updated = true;
     }
   });
@@ -231,11 +300,11 @@ export async function applyMatchResults(
     // Avançar Calendário e Gerar Propostas
     const coach = await Storage.getCoachInfo();
     if (coach && coach.currentDate) {
-      const d = new Date(coach.currentDate);
+      const d = parseGameDate(coach.currentDate);
       const oldMonth = d.getMonth();
       d.setDate(d.getDate() + 7);
       const newMonth = d.getMonth();
-      coach.currentDate = d.toISOString().split("T")[0];
+      coach.currentDate = toGameDateStr(d);
       
       // Reset da sessão semanal de treinamento
       coach.trainingUsed = false;
@@ -249,7 +318,7 @@ export async function applyMatchResults(
       }
 
       // Se a janela estiver aberta, chance de propostas para jogadores listados
-      if (isTransferWindowOpen(coach.currentDate)) {
+      if (isTransferWindowOpen(coach.currentDate, coach.calendarType || "eu")) {
         if (!coach.proposals) coach.proposals = [];
         const listedPlayers = squad.filter(p => p.transferStatus && p.transferStatus !== "none");
 
@@ -259,7 +328,7 @@ export async function applyMatchResults(
             const club = buyerClubs[Math.floor(Math.random() * buyerClubs.length)];
             const type = p.transferStatus === "transfer" ? "Compra" : "Empréstimo";
             const variance = 0.9 + Math.random() * 0.2;
-            const offerValue = Math.round((p.marketValue || 0) * variance);
+            const offerValue = Math.round(getPlayerMarketValue(p) * variance);
 
             if (!coach.proposals.some(pr => pr.playerId === p.id && pr.from === club)) {
               coach.proposals.push({
@@ -376,6 +445,19 @@ export async function initSystem(initialSquad) {
       saveToLocal();
     }
 
+    const coach = await Storage.getCoachInfo();
+    if (coach && coach.teamName) {
+      setMatchInfo({ home: coach.teamName });
+    } else {
+      const teamFile = await Storage.getCurrentTeamFile();
+      const team = teamFile
+        ? (await Storage.getTeamsList()).find((t) => t.file === teamFile)
+        : null;
+      if (team) setMatchInfo({ home: team.name, tournament: team.league });
+    }
+    const savedHistory = await Storage.getMatchHistory();
+    matchHistory = Array.isArray(savedHistory) ? savedHistory : [];
+
     const savedFormations = await Storage.getTactics();
     if (savedFormations) {
       formations = savedFormations;
@@ -483,10 +565,25 @@ export async function advanceSeason() {
   return evolutionLog;
 }
 
-export function ensureCaptain() {
-  if (squad.length > 0 && !squad.some((p) => p.captain)) {
-    squad[0].captain = true;
+/**
+ * Garante que haja um capitão. Sem argumentos, atua no elenco salvo.
+ * Com uma lista (jogadores em campo), passa a braçadeira para o jogador
+ * com mais OVR que ainda está em campo e o retorna.
+ */
+export function ensureCaptain(players = null) {
+  if (!players) {
+    if (squad.length > 0 && !squad.some((p) => p.captain)) {
+      squad[0].captain = true;
+    }
+    return null;
   }
+  const onPitch = players.filter((p) => !p.isExpelled && !p.substitutedOut);
+  if (onPitch.length === 0 || onPitch.some((p) => p.captain)) return null;
+  const newCap = [...onPitch].sort(
+    (a, b) => (b.ovr || 0) - (a.ovr || 0),
+  )[0];
+  newCap.captain = true;
+  return newCap;
 }
 
 export function removePlayer(playerId) {

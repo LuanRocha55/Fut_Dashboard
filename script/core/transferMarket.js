@@ -7,6 +7,8 @@ import {
   formatMoney,
   calculateMarketValue,
   isTransferWindowOpen,
+  getPlayerMarketValue,
+  getTransferWindowMonthsLabel,
 } from "../core/appUtils.js";
 import { normalizeStr } from "../core/appUtils.js";
 
@@ -83,7 +85,23 @@ export async function initTransferMarket() {
       const res = await fetch("data/teams/" + file, { cache: "no-store" });
       if (!res.ok) throw new Error("Falha ao carregar time");
       const teamData = await res.json();
-      const oppSquad = teamData.fullSquad || teamData.squad || [];
+      const clubName =
+        teamData.matchInfo?.home ||
+        teamsListCache.find((t) => t.file === file)?.name ||
+        "Clube";
+      const coachNow = (await Storage.getCoachInfo()) || {};
+      const myFile = await Storage.getCurrentTeamFile();
+      if (file === myFile) {
+        resultsList.innerHTML =
+          "<div style='text-align:center; color:#888; padding:20px;'>Este é o seu próprio clube. Escolha outro time.</div>";
+        return;
+      }
+      const signed = new Set(coachNow.signedPlayers || []);
+      // Exclui jogadores que você já contratou deste clube (antes dava para
+      // contratar o mesmo atleta várias vezes)
+      const oppSquad = (teamData.fullSquad || teamData.squad || []).filter(
+        (p) => !signed.has(`${file}#${p.id}`),
+      );
 
       resultsList.innerHTML = "";
 
@@ -94,6 +112,8 @@ export async function initTransferMarket() {
           p.ovr || p.rating || calculateOVR(p.stats, 0, isGK, p.aptitude?.[0]);
         return {
           ...p,
+          clubName,
+          clubFile: file,
           computedOvr: calcOvr,
           computedMarketValue:
             p.marketValue || calculateMarketValue(calcOvr, p.age || 25),
@@ -174,11 +194,12 @@ export async function initTransferMarket() {
           const pData = JSON.parse(
             e.currentTarget.dataset.player.replace(/&#39;/g, "'"),
           );
-          const coach = await Storage.getCoachInfo();
+          const coach = (await Storage.getCoachInfo()) || {};
+          const calType = coach.calendarType || "eu";
 
-          if (!isTransferWindowOpen(coach.currentDate)) {
+          if (!isTransferWindowOpen(coach.currentDate, calType)) {
             showCustomModal(
-              "<strong>Janela de Transferências Fechada!</strong><br><br>As negociações só são permitidas em Janeiro, Julho e Agosto.",
+              `<strong>Janela de Transferências Fechada!</strong><br><br>As negociações só são permitidas em ${getTransferWindowMonthsLabel(calType)}.`,
               "alert",
               "btn-danger",
             );
@@ -226,7 +247,7 @@ export async function renderMyTransferMarketHub() {
         p.transferStatus === "transfer" ? "À VENDA" : "EMPRÉSTIMO";
       const statusColor =
         p.transferStatus === "transfer" ? "var(--accent)" : "#00aaff";
-      const ovr = p.ovr || p.rating || 75;
+      const ovr = parseFloat(p.ovr || p.rating) || 75;
 
       card.innerHTML = `
                 <div style="display: flex; align-items: center; gap: 12px;">
@@ -237,7 +258,7 @@ export async function renderMyTransferMarketHub() {
                     </div>
                 </div>
                 <div style="text-align: right;">
-                    <div style="color: #fff; font-weight: 800; font-size: 0.85rem;">${formatMoney(p.marketValue || 0)}</div>
+                    <div style="color: #fff; font-weight: 800; font-size: 0.85rem;">${formatMoney(getPlayerMarketValue(p))}</div>
                     <button class="delist-btn btn-secondary" style="font-size: 0.6rem; padding: 4px 8px; margin-top: 5px; width: auto;" data-id="${p.id}">REMOVER DA LISTA</button>
                 </div>
             `;

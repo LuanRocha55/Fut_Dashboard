@@ -36,6 +36,17 @@ import {
 } from "./simTactics.js";
 import { loadBadgesLazy, loadLeagueLogosLazy } from "../ui/teams.js";
 import { getFIFAEvent, generateFIFAMatches } from "../core/fifaCalendar.js";
+import { parseGameDate, toGameDateStr } from "../core/appUtils.js";
+/**
+ * Probabilidade (%) de uma finalização virar gol: finalização do atacante
+ * contra reflexo do goleiro, com leve penalidade por cansaço.
+ */
+function shotGoalChance(finishing, keeperReflex, stamina = 100) {
+  const staminaMult = 0.75 + Math.min(100, stamina ?? 100) / 400;
+  const raw = (finishing - keeperReflex * 0.55) * staminaMult;
+  return Math.max(8, Math.min(50, raw));
+}
+
 export async function openMatchSimulation() {
   const coachInfo = await Storage.getCoachInfo();
   const fifaEvent = getFIFAEvent(coachInfo?.currentDate, coachInfo?.calendarType || "europe");
@@ -171,8 +182,10 @@ export async function openMatchSimulation() {
     if (nextLeagueRound < totalRounds) {
       nextLeagueDate = getMatchDate("league", nextLeagueRound, totalRounds);
       const currentMatches = userDiv.rounds[nextLeagueRound];
+      // Ignora partidas já jogadas: antes o mesmo jogo podia ser disputado
+      // de novo (e somar pontos duas vezes) se a rodada não tivesse avançado.
       nextLeagueMatch = currentMatches.find(
-        (m) => m.home === myTeamId || m.away === myTeamId,
+        (m) => !m.played && (m.home === myTeamId || m.away === myTeamId),
       );
     }
 
@@ -185,9 +198,9 @@ export async function openMatchSimulation() {
       nextCupPhase < leagueData.cup.phases.length
     ) {
       nextCupDate = getMatchDate("cup", nextCupPhase, totalRounds);
-      const phaseMatches = leagueData.cup.phases[nextCupPhase];
+      const phaseMatches = leagueData.cup.phases[nextCupPhase] || [];
       nextCupMatch = phaseMatches.find(
-        (m) => m.home === myTeamId || m.away === myTeamId,
+        (m) => !m.played && (m.home === myTeamId || m.away === myTeamId),
       );
     }
 
@@ -196,16 +209,24 @@ export async function openMatchSimulation() {
     let nextContPhase = leagueData.continentalCup
       ? leagueData.continentalCup.currentPhaseIndex
       : 9999;
-    if (
-      leagueData.continentalCup &&
-      !leagueData.continentalCup.finished &&
-      nextContPhase < leagueData.continentalCup.phases.length
-    ) {
-      nextContDate = getMatchDate("continental", nextContPhase, totalRounds);
-      const phaseMatches = leagueData.continentalCup.phases[nextContPhase];
+    if (leagueData.continentalCup && !leagueData.continentalCup.finished) {
+      // Fase de grupos (índices 0-2) fica em groups[].matches; o mata-mata
+      // fica em phases[índice - 3]. Antes a busca usava phases[índice] e o
+      // usuário nunca disputava os próprios jogos continentais.
+      const cont = leagueData.continentalCup;
+      let phaseMatches = [];
+      if (nextContPhase < 3) {
+        phaseMatches = (cont.groups || []).flatMap((g) =>
+          (g.matches || []).filter((m) => m.round === nextContPhase + 1),
+        );
+      } else {
+        phaseMatches = (cont.phases || [])[nextContPhase - 3] || [];
+      }
       nextContMatch = phaseMatches.find(
-        (m) => m.home === myTeamId || m.away === myTeamId,
+        (m) => !m.played && (m.home === myTeamId || m.away === myTeamId),
       );
+      if (nextContMatch)
+        nextContDate = getMatchDate("continental", nextContPhase, totalRounds);
     }
 
     let matches = [];
@@ -272,15 +293,30 @@ export async function openMatchSimulation() {
   // Carrega os dados baseados no arquivo selecionado
   let currentOpponent = await loadOpponentData(currentOpponentId, leagueData);
 
+  // Nome do clube do usuário (antes aparecia "Seu Time" no placar)
+  if (!matchInfo.home && coachInfo?.teamName) matchInfo.home = coachInfo.teamName;
+  const userTeamName = matchInfo.home || coachInfo?.teamName || "Seu Time";
+
+  // Mando de campo: o usuário joga em casa em amistosos e quando é mandante
+  const isUserHome = isLeagueMatch
+    ? isHomeInLeague
+    : isCupMatch
+      ? isHomeInCup
+      : isContinentalMatch
+        ? isHomeInContinental
+        : true;
+  // Pequena vantagem para o mandante (o simulador da IA já dava +5 ao mandante)
+  const venueFactor = isUserHome ? 1.08 : 0.92;
+
   const updateUI = () => {
     const homeTeamEl = document.getElementById("simHomeTeam");
-    if (homeTeamEl) homeTeamEl.innerText = matchInfo.home || "Seu Time";
+    if (homeTeamEl) homeTeamEl.innerText = userTeamName;
 
     const awayTeamEl = document.getElementById("simAwayTeam");
     if (awayTeamEl) awayTeamEl.innerText = currentOpponent.name;
 
     document.getElementById("simHomeLogo").innerHTML = getTeamLogoHTML(
-      matchInfo.home || "Seu Time",
+      userTeamName,
     );
     document.getElementById("simAwayLogo").innerHTML = getTeamLogoHTML(
       currentOpponent.name,
@@ -296,6 +332,9 @@ export async function openMatchSimulation() {
               ? `Copa Nacional - ${leagueData.cup.phaseNames[leagueData.cup.currentPhaseIndex]}`
               : `${leagueData.continentalCup.name} - ${leagueData.continentalCup.phaseNames[leagueData.continentalCup.currentPhaseIndex]}`
           : matchInfo.tournament || "Amistoso Internacional";
+      if (isLeagueMatch || isCupMatch || isContinentalMatch) {
+        matchTitleEl.innerText += isUserHome ? " · Em casa" : " · Fora de casa";
+      }
     }
 
     const refEl = document.getElementById("simRefereeName");
@@ -839,13 +878,16 @@ export async function openMatchSimulation() {
     if (awaySubs < 5 && awayBench.length > 0) {
       const exhaustedIndex = awayActivePlayers.findIndex(
         (p) =>
+          !p.isExpelled &&
           p.currentStamina < 40 &&
           p.aptitude?.[0] !== "GL" &&
           p.aptitude?.[0] !== "GOL",
       );
-      if (exhaustedIndex > -1) {
+      const isGKp = (p) => p.aptitude?.[0] === "GL" || p.aptitude?.[0] === "GOL";
+      const outfieldIdx = awayBench.findIndex((p) => !isGKp(p));
+      if (exhaustedIndex > -1 && outfieldIdx > -1) {
         const outPlayer = awayActivePlayers[exhaustedIndex];
-        const inPlayer = awayBench.splice(0, 1)[0];
+        const inPlayer = awayBench.splice(outfieldIdx, 1)[0];
         awayActivePlayers.splice(exhaustedIndex, 1, inPlayer);
         awaySubs++;
         addLog(
@@ -1282,8 +1324,11 @@ export async function openMatchSimulation() {
       return;
     }
 
-    const currentHomeAtk = powers.atk;
-    const currentHomeDef = powers.def;
+    // As duas equipes agora são medidas na mesma escala. Antes o time do
+    // usuário usava calculateMatchPowers (valores ~25-35) contra
+    // getTeamAtk/getTeamDef do adversário (~55-65), o que distorcia tudo.
+    const currentHomeAtk = getTeamAtk(homeActivePlayers);
+    const currentHomeDef = getTeamDef(homeActivePlayers);
     const currentAwayAtk = getTeamAtk(awayActivePlayers);
     const currentAwayDef = getTeamDef(awayActivePlayers);
 
@@ -1302,12 +1347,15 @@ export async function openMatchSimulation() {
     timeEl.innerText = minute + "'";
     const rand = Math.random() * 100;
 
-    const homeChanceMod = powers.chanceMod;
-    const awayChanceMod = powers.awayChanceMod;
+    const homeChanceMod = powers.chanceMod * venueFactor;
+    const awayChanceMod = powers.awayChanceMod / venueFactor;
+    const CHANCE_BASE = 30;
 
     if (
       rand <
-      (currentHomeAtk / (currentHomeAtk + currentAwayDef)) * 15 * homeChanceMod
+      (currentHomeAtk / (currentHomeAtk + currentAwayDef)) *
+        CHANCE_BASE *
+        homeChanceMod
     ) {
       if (homeActivePlayers.length === 0) return;
 
@@ -1336,11 +1384,19 @@ export async function openMatchSimulation() {
         jogador = onPitch[Math.floor(Math.random() * onPitch.length)];
       }
       homeShots++;
-      homeXG += 0.05 + Math.random() * 0.15;
-      if (
-        Math.random() * 100 <
-        (jogador.stats?.fin || jogador.stats?.sho || 50)
-      ) {
+      // Duelo atacante x goleiro, igual para os dois times. Antes o chute do
+      // usuário entrava com probabilidade = finalização (85 => 85% de gol),
+      // enquanto o do adversário era reduzido pelo goleiro.
+      const awayKeeperForShot = awayActivePlayers.find(
+        (p) => !p.isExpelled && (p.aptitude?.[0] === "GL" || p.aptitude?.[0] === "GOL"),
+      );
+      const homeGoalChance = shotGoalChance(
+        jogador.stats?.fin || jogador.stats?.sho || 50,
+        awayKeeperForShot?.stats?.ref || 40,
+        jogador.currentStamina,
+      );
+      homeXG += homeGoalChance / 100;
+      if (Math.random() * 100 < homeGoalChance) {
         homeShotsOnTarget++;
         playSound(soundGoal);
         addLog(
@@ -1452,7 +1508,7 @@ export async function openMatchSimulation() {
       rand >
       100 -
         (currentAwayAtk / (currentAwayAtk + currentHomeDef)) *
-          15 *
+          CHANCE_BASE *
           awayChanceMod
     ) {
       const onPitchHome = homeActivePlayers.filter((p) => !p.isExpelled);
@@ -1496,13 +1552,19 @@ export async function openMatchSimulation() {
       const oppAttackerName = oppAttacker?.name || "O atacante adversário";
       const oppFinishing =
         oppAttacker?.stats?.fin || oppAttacker?.stats?.sho || 50;
-      const homeKeeperReflex = goleiro?.stats?.ref || 50;
+      const isRealKeeper =
+        goleiro && (goleiro.aptitude?.[0] === "GL" || goleiro.aptitude?.[0] === "GOL");
+      const homeKeeperReflex = isRealKeeper ? goleiro?.stats?.ref || 50 : 40;
 
-      // Duelo: Atacante vs Goleiro. A chance base é o chute do atacante, reduzida pela defesa do goleiro.
-      const goalChance = oppFinishing - homeKeeperReflex * 0.75;
+      // Duelo: Atacante vs Goleiro (mesma fórmula usada para o usuário).
+      const goalChance = shotGoalChance(
+        oppFinishing,
+        homeKeeperReflex,
+        oppAttacker?.currentStamina,
+      );
 
       awayShots++;
-      awayXG += 0.05 + Math.random() * 0.15;
+      awayXG += goalChance / 100;
 
       if (Math.random() * 100 < goalChance) {
         awayShotsOnTarget++;
@@ -1553,6 +1615,11 @@ export async function openMatchSimulation() {
         } else {
           registerAwayGoal(oppAttackerName);
         }
+      } else if (Math.random() < 0.5) {
+        addLog(
+          `${oppAttackerName} arrisca pelo ${currentOpponent.name}, mas a bola sai pela linha de fundo.`,
+          "log-neutral",
+        );
       } else {
         awayShotsOnTarget++;
         homeSaves++;
@@ -1614,12 +1681,35 @@ export async function openMatchSimulation() {
         const onPitch = isHome
           ? homeActivePlayers.filter((px) => !px.isExpelled)
           : awayActivePlayers.filter((px) => !px.isExpelled);
-        if (onPitch.length > 0) {
+        // Antes esta condição não checava `isHome`: faltas e cartões do
+        // adversário eram lançados como do seu time (e, como os IDs se
+        // repetem entre elencos, o jogador errado do seu elenco era suspenso).
+        if (isHome && onPitch.length > 0) {
           let idx = Math.floor(Math.random() * onPitch.length);
           let p = onPitch[idx];
-          if (isHome) homeFouls++;
-          else awayFouls++;
-          const cardRand = Math.random();
+          homeFouls++;
+          let cardRand = Math.random();
+          const hasYellow = homeCards.some((c) => c.id === p.id && c.type === "yellow");
+          if (cardRand >= 0.1 && cardRand < 0.35 && hasYellow) {
+            addLog(
+              `🟨🟥 SEGUNDO AMARELO! ${p.name} já tinha cartão e acaba expulso!`,
+              "log-card-red",
+            );
+            p.rating = Math.max(2.0, (p.rating || 6.0) - 1.0);
+            p.isExpelled = true;
+            homeRedCards++;
+            homeCards.push({ id: p.id, name: p.name, type: "red" });
+            if (p.captain) {
+              const newCap = ensureCaptain(homeActivePlayers);
+              if (newCap)
+                addLog(
+                  `©️ ${p.name} era o capitão. A braçadeira agora fica com ${newCap.name}.`,
+                  "log-neutral",
+                );
+            }
+            renderSubLists();
+            cardRand = 1; // evento já tratado
+          }
           if (cardRand < 0.1) {
             playSound(soundMiss);
             addLog(
@@ -1653,7 +1743,9 @@ export async function openMatchSimulation() {
                 );
                 p.rating = Math.max(2.0, (p.rating || 6.0) - 1.5);
                 const wasCaptain = p.captain;
-                homeActivePlayers.splice(idx, 1);
+                // Antes: homeActivePlayers.splice(idx) com o índice da lista
+                // filtrada, removendo o jogador errado do campo.
+                p.isExpelled = true;
                 homeRedCards++;
                 homeCards.push({ id: p.id, name: p.name, type: "red" });
                 if (wasCaptain) {
@@ -1698,18 +1790,29 @@ export async function openMatchSimulation() {
               `🟨 CARTÃO AMARELO! ${p.name} chega atrasado na marcação e é advertido pelo juiz.`,
               "log-card-yellow",
             );
-          } else {
+          } else if (cardRand < 1) {
             addLog(
               `Apita o árbitro! Falta de ${p.name}. Infração parando o jogo, mas sem necessidade de cartão.`,
               "log-foul",
             );
           }
           updateStatsUI();
-        } else if (!isHome && awayActivePlayers.length > 0) {
-          let idx = Math.floor(Math.random() * awayActivePlayers.length);
-          let p = awayActivePlayers[idx];
+        } else if (!isHome && onPitch.length > 0) {
+          let idx = Math.floor(Math.random() * onPitch.length);
+          let p = onPitch[idx];
           awayFouls++;
-          const cardRand = Math.random();
+          let cardRand = Math.random();
+          const hasYellow = awayCards.some((c) => c.id === p.id && c.type === "yellow");
+          if (cardRand >= 0.1 && cardRand < 0.35 && hasYellow) {
+            addLog(
+              `🟨🟥 SEGUNDO AMARELO para ${p.name} do ${currentOpponent.name}! Estão com um a menos!`,
+              "log-card-red",
+            );
+            p.isExpelled = true;
+            awayRedCards++;
+            awayCards.push({ id: p.id, name: p.name, type: "red" });
+            cardRand = 1;
+          }
           if (cardRand < 0.1) {
             playSound(soundGoal);
             addLog(
@@ -1752,7 +1855,7 @@ export async function openMatchSimulation() {
               }
             } else {
               addLog(`Estão com um a menos!`, "log-card-red");
-              awayActivePlayers.splice(idx, 1);
+              p.isExpelled = true;
               awayRedCards++;
               awayCards.push({ id: p.id, name: p.name, type: "red" });
             }
@@ -1762,7 +1865,7 @@ export async function openMatchSimulation() {
               `🟨 Falta tática de ${p.name} do ${currentOpponent.name}, que recebe o cartão amarelo.`,
               "log-card-yellow",
             );
-          } else {
+          } else if (cardRand < 1) {
             addLog(
               `Falta marcada para o nosso time! ${p.name} do ${currentOpponent.name} comete a infração, apenas advertência verbal.`,
               "log-foul",
@@ -1772,7 +1875,9 @@ export async function openMatchSimulation() {
         }
       } else {
         let isHome = Math.random() > 0.5;
-        let targetPlayers = isHome ? homeActivePlayers : awayActivePlayers;
+        let targetPlayers = (isHome ? homeActivePlayers : awayActivePlayers).filter(
+          (px) => !px.isExpelled && !homeInjuriesList.some((inj) => isHome && inj.id === px.id),
+        );
         if (targetPlayers.length > 0) {
           let sortedPlayers = [...targetPlayers].sort(
             (a, b) => a.currentStamina - b.currentStamina,
@@ -2399,10 +2504,10 @@ export async function openFIFAMatchSimulation(fifaEvent, coachInfo) {
     renderHeader();
     container.innerHTML += `<div style="text-align:center; padding: 20px; color:#888;"><span style="font-size:1.5rem;">⚙️</span><br>Processando resultados finais de seleções e regenerando atletas...</div>`;
     
-    const d = new Date(coachInfo.currentDate);
+    const d = parseGameDate(coachInfo.currentDate);
     const advanceDays = isTournament ? 21 : 7;
     d.setDate(d.getDate() + advanceDays);
-    coachInfo.currentDate = d.toISOString().split("T")[0];
+    coachInfo.currentDate = toGameDateStr(d);
     
     coachInfo.trainingUsed = false;
     await Storage.saveCoachInfo(coachInfo);

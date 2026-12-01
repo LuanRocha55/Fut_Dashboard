@@ -1,3 +1,42 @@
+/**
+ * Converte a data do jogo ("AAAA-MM-DD") em Date no fuso LOCAL.
+ * new Date("2024-07-01") é interpretado como UTC e, no Brasil (UTC-3),
+ * vira 30/06 — o que fechava a janela de transferências e errava o calendário.
+ */
+export const parseGameDate = (gameDate) => {
+  if (gameDate instanceof Date) return new Date(gameDate.getTime());
+  if (typeof gameDate === "string") {
+    const m = gameDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3], 12, 0, 0);
+  }
+  const d = gameDate ? new Date(gameDate) : new Date();
+  return isNaN(d.getTime()) ? new Date() : d;
+};
+
+/** Formata um Date local como "AAAA-MM-DD" (formato salvo no coachInfo). */
+export const toGameDateStr = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+};
+
+/** Formata a data do jogo como "DD/MM/AAAA". */
+export const formatGameDateShort = (gameDate) =>
+  parseGameDate(gameDate).toLocaleDateString("pt-BR");
+
+/** "br" para calendário sul-americano, "eu" para o europeu. */
+export const normalizeCalendarType = (type) => {
+  const t = String(type || "").toLowerCase();
+  return t === "br" || t === "brazil" || t === "southam" ? "br" : "eu";
+};
+
+/** Texto com os meses em que a janela abre, conforme o calendário. */
+export const getTransferWindowMonthsLabel = (leagueType = "br") =>
+  normalizeCalendarType(leagueType) === "br"
+    ? "Janeiro, Fevereiro, Julho e Agosto"
+    : "Janeiro, Julho e Agosto";
+
 export const normalizeStr = (str) => {
   return str
     ? str
@@ -23,6 +62,17 @@ export const calculateMarketValue = (rating, age = 25) => {
   else if (parsedAge >= 32) ageFactor = Math.max(0.1, 1 - (parsedAge - 32) * 0.15);
   
   return Math.round(base * ageFactor);
+};
+
+/**
+ * Valor de mercado de um jogador do elenco. Muitos jogadores vindos dos
+ * arquivos de time não têm `marketValue`, o que gerava propostas e vendas de €0.
+ */
+export const getPlayerMarketValue = (p) => {
+  if (!p) return 0;
+  if (p.marketValue && p.marketValue > 0) return p.marketValue;
+  const ovr = parseFloat(p.ovr || p.rating) || 60;
+  return calculateMarketValue(ovr, p.age || 25);
 };
 
 /**
@@ -55,10 +105,11 @@ export const getStartingBudget = (teamOvr) => {
  * Europa: Jul/Ago (Início) e Jan (Meio)
  */
 export const isTransferWindowOpen = (gameDate, leagueType = "br") => {
-  const date = new Date(gameDate);
+  if (!gameDate) return false;
+  const date = parseGameDate(gameDate);
   const month = date.getMonth() + 1; // 1-12
-  
-  if (leagueType === "br") {
+
+  if (normalizeCalendarType(leagueType) === "br") {
     return [1, 2, 7, 8].includes(month);
   } else {
     // Europa e outros (Jul/Ago e Jan)
@@ -70,7 +121,7 @@ export const isTransferWindowOpen = (gameDate, leagueType = "br") => {
  * Formata a data do jogo para exibição
  */
 export const formatGameDate = (gameDate) => {
-  const date = new Date(gameDate);
+  const date = parseGameDate(gameDate);
   const daysOfWeek = [
     "Domingo",
     "Segunda",

@@ -114,7 +114,7 @@ export function smartAssignToSlots(players, formation) {
   const unassigned = [...players];
 
   const getRole = (pos) => {
-    if (["GL", "ZE", "ZD", "LE", "LD"].includes(pos)) return "def";
+    if (["GL", "GOL", "ZE", "ZD", "LE", "LD"].includes(pos)) return "def";
     if (["VOL", "MC", "MEI", "ME", "MD"].includes(pos)) return "mid";
     if (["CA", "SA", "PE", "PD"].includes(pos)) return "atk";
     return "mid";
@@ -158,7 +158,7 @@ export function calculateMatchPowers(homeActivePlayers, currentFormation, curren
   let counts = { def: 0, mid: 0, atk: 0, vol: 0 };
 
   const getRole = (pos) => {
-    if (["GL", "ZE", "ZD", "LE", "LD"].includes(pos)) return "def";
+    if (["GL", "GOL", "ZE", "ZD", "LE", "LD"].includes(pos)) return "def";
     if (["VOL", "MC", "MEI", "ME", "MD"].includes(pos)) return "mid";
     if (["CA", "SA", "PE", "PD"].includes(pos)) return "atk";
     return "mid";
