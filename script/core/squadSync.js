@@ -3,7 +3,7 @@
  * Serviço para sincronizar o elenco local com os dados reais da API-Football.
  */
 
-import { API_KEYS_CONFIG } from "./apiKeys.js";
+import { API_KEYS_CONFIG } from "./apiConfig.js";
 import { expandAptitudes } from "./appCore.js";
 
 const API_KEY = localStorage.getItem("FUT_API_KEY") || API_KEYS_CONFIG.API_FOOTBALL || "";

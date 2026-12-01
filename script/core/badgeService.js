@@ -5,7 +5,7 @@
  */
 
 import { Storage } from "./appStorage.js";
-import { API_KEYS_CONFIG } from "./apiKeys.js";
+import { API_KEYS_CONFIG } from "./apiConfig.js";
 
 // Configurações de API (Prioriza localStorage, depois o arquivo apiKeys.js)
 const API_KEYS = {
