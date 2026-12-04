@@ -1,105 +1,103 @@
-# ⚽ FutDashboard Pro Modular
+# ⚽ Corner — Tactical Manager
 
-![Versão](https://img.shields.io/badge/versão-2.5%20Pro-green?style=for-the-badge)
-![JS](https://img.shields.io/badge/JavaScript-ES6%2B-yellow?style=for-the-badge&logo=javascript)
-![CSS](https://img.shields.io/badge/CSS3-Modern-blue?style=for-the-badge&logo=css3)
-![Status](https://img.shields.io/badge/Status-Estável-brightgreen?style=for-the-badge)
+O **Corner — Tactical Manager** é uma plataforma de gestão técnica e simulação de futebol construída com JavaScript modular, prancheta tática interativa, análise visual de elenco e motor de partidas em tempo real — executável tanto no navegador quanto como aplicativo desktop via Electron.
 
-O **FutDashboard** é uma plataforma completa de gerenciamento técnico e simulação de futebol, desenvolvida para oferecer uma experiência profissional de "Coach" diretamente no navegador. O sistema combina análise de dados, gestão de elenco e um motor de simulação de partidas dinâmico.
+## Capturas do Jogo
 
----
+### Prancheta Tática e Entrosamento
+Arraste e posicione os jogadores em campo, visualize conexões de entrosamento, ative a auto-escalação pelo melhor XI e alterne estilos de jogo em tempo real.
 
-## 🚀 Principais Funcionalidades
+### Motor de Simulação em Tempo Real
+Acompanhe placar dinâmico, log de eventos minuto a minuto, rigor do árbitro e estatísticas detalhadas de posse de bola, finalizações, passes e desarmes.
 
-### 📋 Gestão de Carreira e Perfil
-- **Múltiplos Saves:** Sistema de slots de salvamento usando IndexedDB.
-- **Perfil do Treinador:** Definição de DNA Tático (Posse, Contra-ataque, etc.) e formação favorita.
-- **Seleção de Clubes:** Interface visual para escolha de times reais com base em arquivos de dados JSON.
+## Principais Funcionalidades
 
-### 🛡️ Gerenciamento de Elenco (Squad Management)
-- **Editor de Atletas:** Edição detalhada de atributos, posições, pé preferido e nacionalidade.
-- **Análise Visual:** Gráficos de radar para comparação de performance entre jogadores.
-- **Histórico e Estatísticas:** Acompanhamento de gols, assistências e notas médias por temporada.
-- **Mercado de Transferências:** Sistema de compra e venda de jogadores para fortalecer o time.
+### Gestão de Carreira e Perfil
+* **Múltiplos saves:** sistema de slots de salvamento local com IndexedDB e exportação/importação de backup em JSON.
+* **Perfil do treinador:** definição de estilo tático (Posse de Bola, Contra-Ataque, Ataque Total e Retranca) e formação favorita.
+* **Base ampla de clubes:** seleção visual de equipes reais carregadas a partir de arquivos JSON individuais em `data/teams/`.
 
-### 📐 Prancheta Tática (Tactical Board)
-- **Posicionamento Dinâmico:** Arrastar e soltar jogadores no campo com visualização em tempo real.
-- **Auto-Escalação:** Algoritmo que escala o melhor time baseado no overall e posições.
-- **Entrosamento (Chemistry):** Visualização de conexões entre jogadores no campo.
-- **Exportação:** Salvamento da tática em formato PNG ou JSON.
+### Gerenciamento de Elenco
+* **Editor de atletas:** edição de atributos, posições, pé preferido, idade, nacionalidade e estilo de jogo.
+* **Análise visual:** gráficos de radar em Canvas API para comparação de atributos entre atletas.
+* **Mercado de transferências:** compra, venda e controle de orçamento do clube ao longo da temporada.
+* **Treinamento e histórico:** acompanhamento de gols, assistências, notas médias e evolução do elenco.
 
-### 🎮 Motor de Simulação (Match Engine)
-- **Simulação em Tempo Real:** Log de eventos dinâmico (gols, cartões, substituições).
-- **Estatísticas Detalhadas:** Posse de bola, chutes (no alvo), passes, desarmes e defesas.
-- **Fator Árbitro:** Cada partida conta com um árbitro aleatório que influencia o rigor das faltas.
-- **Visual Premium:** Placar dinâmico e logos dos clubes.
+### Prancheta Tática
+* **Posicionamento interativo:** arrastar e soltar jogadores no campo com atualização imediata de posição e nota.
+* **Auto-escalação:** algoritmo que monta o melhor time titular conforme aptidão tática e avaliação.
+* **Entrosamento:** visualização das conexões entre atletas em campo.
+* **Exportação:** salvamento da prancheta em imagem PNG (`html2canvas`) ou configuração JSON.
 
----
+### Motor de Simulação e Temporada
+* **Simulação dinâmica:** narração e log de eventos com gols, cartões, substituições, pênaltis e efeitos sonoros de estádio.
+* **Estatísticas completas:** posse de bola, chutes no alvo, passes, desarmes e defesas do goleiro.
+* **Fator árbitro:** variação de rigor disciplinar em cada partida.
+* **Campeonatos e calendário:** gerenciamento de rodadas, tabela, competições continentais e calendário da temporada.
 
-## 🛠️ Tecnologias Utilizadas
+## Tecnologias Utilizadas
 
-- **Core:** HTML5 Semântico e JavaScript Moderno (ES6+ Modules).
-- **Estilização:** CSS3 Avançado com Variáveis (Custom Properties), Flexbox e CSS Grid.
-- **Ícones:** [Lucide Icons](https://lucide.dev/).
-- **Gráficos:** Canvas API para radares de atributos.
-- **Armazenamento:** IndexedDB (via `idbKeyval`) para persistência de dados local sem necessidade de backend.
-- **Utilitários:** `html2canvas` para captura de tela da prancheta.
+| Camada | Tecnologias |
+| --- | --- |
+| **Interface & Core** | HTML5 Semântico, CSS3 Modular (Custom Properties, Grid, Flexbox) e JavaScript ES6+ Modules |
+| **Desktop & Banco** | Electron (`^31.0.0`) e SQLite (`better-sqlite3`) com migração local |
+| **Armazenamento Web** | IndexedDB (`idbKeyval`) para persistência offline no navegador |
+| **Visualização & Mídia** | Canvas API (radares), [Lucide Icons](https://www.google.com/search?q=https%3A%2F%2Flucide.dev%2F), `html2canvas` e áudios OGG |
 
----
-
-## 📂 Estrutura do Projeto
-
-O sistema utiliza uma arquitetura modular para facilitar a manutenção e escalabilidade:
+## Estrutura do Projeto
 
 ```bash
-Fut_Dashboard/
-├── css/                # Estilização modularizada
-│   ├── base.css        # Resets e variáveis globais
-│   ├── sidebar.css     # Interface lateral e menus
-│   ├── pitch.css       # Design do campo de futebol
-│   └── ...             # Componentes específicos (league, simulation, ui)
-├── data/               # Banco de dados local (JSON)
-│   ├── teamsList.json  # Lista de clubes disponíveis
-│   └── tactics.json    # Configurações de formações táticas
-├── script/             # Lógica do sistema (Módulos ES6)
-│   ├── core/           # Motor principal (Storage, AppCore, Transferências)
-│   ├── ui/             # Manipulação de DOM e Eventos (Renderer, Views)
-│   ├── match/          # Lógica de simulação de partidas
-│   ├── tactics/        # Algoritmos de posicionamento e auto-fill
-│   └── player/         # Gestão de dados de atletas
-├── index.html          # Ponto de entrada e estrutura principal
-└── gerador.js          # Utilitário de geração de dados de jogadores
+corner/
+├── assets/
+│   └── sounds/             # Efeitos sonoros de estádio e arbitragem (.ogg)
+├── build_tools/
+│   └── gerador.js          # Utilitário de geração e mapeamento de atletas
+├── css/                    # Folhas de estilo modularizadas (base, pitch, sidebar, simulation, views)
+├── data/
+│   ├── teams/              # Arquivos JSON individuais de elencos e clubes
+│   ├── tactics.json        # Configurações de formações táticas
+│   └── teamsList.json      # Índice de clubes disponíveis
+├── database/
+│   ├── migrate_db.js       # Script de migração para SQLite
+│   └── players.db          # Base local de jogadores
+├── docs/
+│   └── screenshots/        # Capturas de tela exibidas neste README
+├── script/
+│   ├── core/               # Motor central, storage, transferências, calendário e treino
+│   ├── league/             # Gestão de ligas, rodadas e eventos de temporada
+│   ├── match/              # Match engine, narrador, pós-jogo e pênaltis
+│   ├── player/             # Editor de atletas
+│   ├── simulation/         # Áudio, núcleo de simulação e ajustes táticos
+│   ├── tactics/            # Posicionamento em campo e algoritmos táticos
+│   └── ui/                 # Renderização, drag-and-drop, modais e gráficos
+├── index.html              # Ponto de entrada da aplicação
+└── package.json            # Dependências e scripts (Electron / SQLite)
 ```
 
----
+## Como Executar
 
-## 💻 Como Executar
+### Opção 1 — Navegador (Live Server)
+Como o projeto usa **ES6 Modules**, não abra o `index.html` diretamente via `file://`.
 
-Devido ao uso de **Módulos JavaScript**, o projeto **não pode** ser aberto diretamente via `file://`.
+1. Abra a pasta do projeto no [VS Code](https://www.google.com/search?q=https%3A%2F%2Fcode.visualstudio.com%2F).
+2. Instale a extensão **Live Server**.
+3. Clique em **Go Live** no canto inferior direito para abrir em `http://127.0.0.1:5500`.
 
-1. **Requisito:** Ter o [VS Code](https://code.visualstudio.com/) instalado.
-2. **Extensão:** Instale a extensão **Live Server**.
-3. **Execução:**
-   - Abra a pasta do projeto no VS Code.
-   - Clique no botão `Go Live` no canto inferior direito.
-   - O navegador abrirá automaticamente em `http://127.0.0.1:5500`.
+### Opção 2 — Aplicativo Desktop (Electron)
+```bash
+npm install
+npm start
+```
 
----
+Para rodar a migração da base SQLite quando necessário:
+```bash
+npm run migrate
+```
 
-## 🛡️ Sistema de Proteção Anti-Crash
+## Proteção Anti-Crash
 
-O sistema inclui um script de monitoramento no `head` do `index.html` que:
-- Detecta se o usuário abriu o arquivo incorretamente (via `file://`).
-- Captura erros de rede (404 em módulos).
-- Exibe alertas amigáveis em caso de bugs críticos de código, facilitando o debug.
+O `index.html` inclui um monitor de inicialização que detecta abertura incorreta via `file://`, captura erros de carregamento de módulos (404) e exibe alertas amigáveis com instruções de diagnóstico em caso de falha assíncrona.
 
----
+## Autor
 
-## 📝 Notas de Versão (v2.5)
-- **Modularização Total:** Separação completa de lógica e interface.
-- **Novo Dashboard:** Visão geral centralizada com atalhos rápidos.
-- **Sistema de Slots:** Permite ter várias carreiras simultâneas.
-- **Refatoração de CSS:** Uso de sistema de design consistente em todo o app.
-
----
-Desenvolvido com ❤️ por DeepMind Labs.
+Desenvolvido por **Luan Rocha** ([@LuanRocha55](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FLuanRocha55)).
