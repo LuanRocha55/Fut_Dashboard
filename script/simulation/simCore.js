@@ -405,9 +405,12 @@ export async function openMatchSimulation() {
   const titularesBase = titulares.map((p) => {
     const fit = p.fitness !== undefined ? p.fitness : 100;
     homeFitnessTracker[p.id] = fit;
+    const effOvr = Number(p.rating ?? p.ovr) || 75;
     return {
       ...p,
-      ovr: Number(p.ovr ?? p.rating) || 75,
+      baseOvr: Number(p.baseOvr ?? p.ovr ?? effOvr),
+      form: Number(p.form) || 0,
+      ovr: effOvr,
       currentStamina: fit,
       matchRating: 6.0,
     };
@@ -451,9 +454,12 @@ export async function openMatchSimulation() {
     .map((p) => {
       const fit = p.fitness !== undefined ? p.fitness : 100;
       homeFitnessTracker[p.id] = fit;
+      const effOvr = Number(p.rating ?? p.ovr) || 75;
       return {
         ...p,
-        ovr: Number(p.ovr ?? p.rating) || 75,
+        baseOvr: Number(p.baseOvr ?? p.ovr ?? effOvr),
+        form: Number(p.form) || 0,
+        ovr: effOvr,
         currentStamina: fit,
         substitutedOut: false,
         matchRating: 6.0,

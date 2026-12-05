@@ -12,6 +12,7 @@ import {
   getPlayerMarketValue,
   escapeHtml,
   isGoalkeeper,
+  getEffectiveOvr,
 } from "../core/appUtils.js";
 
 export let isTableView = false;
@@ -161,8 +162,8 @@ export function renderTable() {
         if (valB === -1) valB = 99;
         break;
       default:
-        valA = Number(a.ovr ?? a.rating) || 0;
-        valB = Number(b.ovr ?? b.rating) || 0;
+        valA = getEffectiveOvr(a);
+        valB = getEffectiveOvr(b);
         break;
     }
     if (typeof valA === "string")
@@ -177,8 +178,7 @@ export function renderTable() {
     const tr = document.createElement("tr");
     const mainPos = p.aptitude && p.aptitude.length > 0 ? p.aptitude[0] : "--";
     const isGK = isGoalkeeper(p);
-    const pRating =
-      Number(p.ovr ?? p.rating) || calculateOVR(p.stats, p.form, isGK, mainPos);
+    const pRating = getEffectiveOvr(p);
     const ratingColor = getRatingColor(pRating);
     const nat = p.nationality || "--";
     const flagHtml = getFlag(nat);

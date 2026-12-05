@@ -11,6 +11,7 @@ import {
   isGoalkeeper,
   normalizePlayer,
   normalizeStr,
+  getEffectiveOvr,
 } from "./appUtils.js";
 import { dbgToast } from "../ui/uiUtils.js";
 
@@ -44,6 +45,9 @@ export function setActivePlayerId(id) {
 
 export function expandAptitudes(originalAptitudes) {
   if (!originalAptitudes || !Array.isArray(originalAptitudes)) return ["CA"];
+  if (originalAptitudes.includes("GOL") || originalAptitudes.includes("GL")) {
+    return ["GOL"];
+  }
   const expanded = new Set(originalAptitudes);
 
   const map = {
@@ -164,9 +168,9 @@ export function syncPlayerOvrFromForm(p) {
   if (!p) return;
   const base = Number(p.baseOvr ?? p.ovr ?? p.rating) || 75;
   p.baseOvr = base;
-  p.ovr = Math.round(base);
-  const formBonus = (p.form || 0) * 1.5;
-  p.rating = Math.min(99.9, Math.max(1, Math.round((base + formBonus) * 10) / 10));
+  const effective = getEffectiveOvr(p);
+  p.rating = effective;
+  p.ovr = Math.round(effective);
 }
 
 export function applyStatDeltaToOvr(p, prevCalc, nextCalc) {
@@ -610,7 +614,7 @@ export async function advanceSeason({ showModal = true } = {}) {
     const isGK = isGoalkeeper(p);
     const pos = p.aptitude?.[0] || null;
     const stats = p.stats;
-    const oldRating = Number(p.ovr ?? p.baseOvr ?? p.rating) || 75;
+    const oldRating = Number(p.baseOvr ?? p.ovr ?? p.rating) || 75;
 
     if (stats) {
       const beforeCalc = calculateOVR(stats, 0, isGK, pos);
@@ -626,9 +630,10 @@ export async function advanceSeason({ showModal = true } = {}) {
       applyStatDeltaToOvr(p, beforeCalc, afterCalc);
     }
 
-    p.marketValue = calculateMarketValue(p.ovr ?? p.rating, p.age);
+    const updatedBase = Number(p.baseOvr ?? p.ovr ?? p.rating) || 75;
+    p.marketValue = calculateMarketValue(updatedBase, p.age);
 
-    const diffNum = Number(((p.ovr ?? p.rating) - oldRating).toFixed(1));
+    const diffNum = Number((updatedBase - oldRating).toFixed(1));
     const safeName = escapeHtml(p.name);
     if (Math.abs(diffNum) > 0.1) {
       if (diffNum > 0)

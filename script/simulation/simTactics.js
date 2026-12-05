@@ -279,7 +279,7 @@ function getRole(pos) {
 }
 
 function getPlayerOvr(p) {
-  return Number(p?.ovr ?? p?.rating) || 0;
+  return Number(p?.rating ?? p?.ovr) || 0;
 }
 
 export function smartAssignToSlots(players, formation, customFormations = null) {
@@ -463,13 +463,15 @@ export function calculateMatchPowers(
 
     const clampedStamina = Math.max(5, Math.min(100, p.currentStamina ?? 100));
     const staminaFactor = 0.5 + clampedStamina / 200;
+    const formFactor = 1 + (Number(p.form) || 0) * 0.03;
 
-    const pAtk = (baseFin * 0.55 + baseVel * 0.25 + baseDri * 0.2) * staminaFactor * efficiency;
+    const pAtk = (baseFin * 0.55 + baseVel * 0.25 + baseDri * 0.2) * staminaFactor * formFactor * efficiency;
     const pDef =
       (slotRole === "gk" ? gkDef : baseDef * 0.72 + baseFis * 0.28) *
       staminaFactor *
+      formFactor *
       efficiency;
-    const pCtrl = (basePas * 0.65 + baseDri * 0.35) * staminaFactor * efficiency;
+    const pCtrl = (basePas * 0.65 + baseDri * 0.35) * staminaFactor * formFactor * efficiency;
 
     if (slotRole === "gk") {
       defSum += pDef * 1.15;

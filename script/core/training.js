@@ -145,7 +145,7 @@ export function trainPlayer(player, focus, squad) {
     applyStatDeltaToOvr(player, beforeCalc, beforeCalc + safeDelta);
 
     // Atualizar Valor de Mercado a partir do OVR base (sem forma temporária)
-    player.marketValue = calculateMarketValue(player.ovr, player.age || 25);
+    player.marketValue = calculateMarketValue(player.baseOvr ?? player.ovr, player.age || 25);
   }
 
   return upgrades;

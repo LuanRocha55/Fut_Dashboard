@@ -40,6 +40,7 @@ import {
   getTransferWindowMonthsLabel,
   escapeHtml,
   isGoalkeeper,
+  getEffectiveOvr,
 } from "../core/appUtils.js";
 import { getFIFAEvent, getSeasonWeek } from "../core/fifaCalendar.js";
 
@@ -224,7 +225,7 @@ export function renderBench(reservas, benchSortValue) {
     );
   }
 
-  const getOvrVal = (p) => Number(p?.ovr ?? p?.rating) || 0;
+  const getOvrVal = (p) => getEffectiveOvr(p);
   const getPosIdx = (p) => {
     const idx = ALL_POSITIONS.indexOf(p?.aptitude?.[0]);
     return idx === -1 ? 99 : idx;
@@ -249,8 +250,7 @@ export function renderBench(reservas, benchSortValue) {
   reservasDisplay.forEach((p) => {
     const res = document.createElement("div");
     const isGK = isGoalkeeper(p);
-    const pRating =
-      Number(p.ovr ?? p.rating) || calculateOVR(p.stats, p.form, isGK, p.aptitude?.[0]);
+    const pRating = getEffectiveOvr(p);
     const mStatusHtml = getMatchStatusHTML(p.matchStatus);
     const fitLevel = p.fitness !== undefined ? p.fitness : 100;
     const fitColor =
@@ -429,8 +429,7 @@ export function renderPitchPlayers(titulares, format, squad) {
     const currentZone = getEfootballPosition(topPos, leftPos);
     const fitClass = checkPositionFit(p, currentZone);
     const isGK = isGoalkeeper(p);
-    const pRating =
-      Number(p.ovr ?? p.rating) || calculateOVR(p.stats, p.form, isGK, currentZone);
+    const pRating = getEffectiveOvr(p);
     let displayRating = pRating;
 
     if (fitClass === "fit-warning") {
@@ -1564,8 +1563,14 @@ export async function renderPlayerDetail(playerId) {
   if (!p) return;
 
   const isGK = isGoalkeeper(p);
-  const pRating = Number(p.ovr ?? p.rating) || 75;
+  const pRating = getEffectiveOvr(p);
   const rColor = getRatingColor(pRating);
+  const formNum = Number(p.form) || 0;
+  const formDeltaStr = formNum !== 0 ? `${formNum > 0 ? "+" : ""}${(formNum * 1.5).toFixed(1)}` : "";
+  const formBadgeHtml =
+    formNum !== 0
+      ? `<span style="background: rgba(255,255,255,0.06); border: 1px solid #333; color: #bbb; padding: 4px 8px; border-radius: 4px; font-size: 0.75rem; font-weight: 700; display: inline-flex; align-items: center; gap: 5px;">${getFormHTML(p.form)} Base ${Math.round(p.baseOvr ?? pRating)} (${formDeltaStr})</span>`
+      : `<span style="display: inline-flex; align-items: center;">${getFormHTML(p.form)}</span>`;
   const mainPos = p.aptitude?.[0] || "CA";
   const styleText =
     Array.isArray(p.playstyles) && p.playstyles.length > 0
@@ -1585,6 +1590,7 @@ export async function renderPlayerDetail(playerId) {
             <h1 style="margin: 0; color: #fff; font-size: 2rem; font-weight: 900; letter-spacing: -1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(p.name.toUpperCase())}</h1>
             <div style="display: flex; align-items: center; gap: 10px; margin-top: 5px;">
               <span style="background: #222; color: var(--accent); padding: 4px 10px; border-radius: 4px; font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">${escapeHtml(mainPos)}</span>
+              ${formBadgeHtml}
               <span style="color: #666; font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(p.nationality || "BR")} | ${p.age || 25} Anos | Camisa ${p.number || 99}</span>
             </div>
           </div>

@@ -107,7 +107,17 @@ const POSITION_MAP = {
 
 export function mapFIFAtoDash(fifaPos) {
   const key = String(fifaPos || "").trim().toUpperCase();
-  return POSITION_MAP[key] || "MC";
+  if (!key) return null;
+  return POSITION_MAP[key] || null;
+}
+
+function parsePosList(rawStr) {
+  return String(rawStr || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map(mapFIFAtoDash)
+    .filter(Boolean);
 }
 
 function mapGenericPosition(posText) {
@@ -829,6 +839,7 @@ export async function syncSquadWithAPI(teamName, baseTeamOvr = 75, options = {})
         : null;
 
       let baseOvr;
+      const ageNum = parseInt(p.age, 10) || 22;
       if (csvOvr !== null && csvOvr > 0) {
         matchedCount++;
         baseOvr =
@@ -837,41 +848,48 @@ export async function syncSquadWithAPI(teamName, baseTeamOvr = 75, options = {})
             : csvOvr;
       } else if (Number.isFinite(realRating) && realRating > 0) {
         baseOvr = Math.max(
-          55,
-          Math.min(86, Math.round(safeTeamOvr - 4 + (realRating - 6.8) * 10)),
+          60,
+          Math.min(84, Math.round(safeTeamOvr - 6 + (realRating - 6.8) * 10)),
         );
         unmatchedLogs.push(`${p.name} (nota ${realRating.toFixed(2)} → OVR ${baseOvr})`);
       } else {
-        baseOvr = Math.max(
-          55,
-          Math.min(82, Math.round(safeTeamOvr - 5 + (Math.random() * 4 - 2))),
-        );
-        unmatchedLogs.push(`${p.name} (sem nota → OVR ${baseOvr})`);
+        const jitter = Math.floor(Math.random() * 5) - 2;
+        if (ageNum <= 19) {
+          baseOvr = Math.max(56, Math.min(66, Math.min(safeTeamOvr - 16, 64) + jitter));
+        } else if (ageNum <= 21) {
+          baseOvr = Math.max(58, Math.min(70, Math.min(safeTeamOvr - 13, 68) + jitter));
+        } else {
+          baseOvr = Math.max(58, Math.min(73, Math.min(safeTeamOvr - 11, 71) + jitter));
+        }
+        unmatchedLogs.push(`${p.name} (${ageNum}a, sem nota → OVR ${baseOvr})`);
       }
       baseOvr = Math.max(45, Math.min(99, baseOvr));
 
       let aptitudes;
       if (csvP) {
-        const rawPos = getRowField(csvP, "Position", "player_positions", "position") || "MC";
-        const primary = String(rawPos)
-          .split(",")
-          .map((s) => mapFIFAtoDash(s.trim()))
-          .filter(Boolean);
-        const altPosStr =
-          getRowField(csvP, "Alternative positions", "alternative_positions", "alt_positions") || "";
-        const altPos = String(altPosStr)
-          .split(",")
-          .map((s) => mapFIFAtoDash(s.trim()))
-          .filter(Boolean);
-        aptitudes = expandAptitudes([...new Set([...primary, ...altPos])]);
+        const rawPos = getRowField(csvP, "Position", "player_positions", "position") || "";
+        const primary = parsePosList(rawPos);
+        if (primary.length === 0) primary.push("MC");
+        if (primary[0] === "GOL") {
+          aptitudes = ["GOL"];
+        } else {
+          const altPosStr =
+            getRowField(csvP, "Alternative positions", "alternative_positions", "alt_positions") || "";
+          const altPos = parsePosList(altPosStr);
+          aptitudes = expandAptitudes([...new Set([...primary, ...altPos])]);
+        }
       } else {
         const apiPos = p.position || "MC";
-        const initial = [apiPos];
-        const num = p.number || 0;
-        if (apiPos === "ZE" && [2, 3, 6, 12, 13, 16].includes(num)) initial.push("LE", "LD");
-        else if (apiPos === "CA" && [7, 11, 17, 20, 27].includes(num)) initial.push("PE", "PD", "SA");
-        else if (apiPos === "MC" && [8, 10, 21, 23].includes(num)) initial.push("MEI");
-        aptitudes = expandAptitudes(initial);
+        if (apiPos === "GOL") {
+          aptitudes = ["GOL"];
+        } else {
+          const initial = [apiPos];
+          const num = p.number || 0;
+          if (apiPos === "ZE" && [2, 3, 6, 12, 13, 16].includes(num)) initial.push("LE", "LD");
+          else if (apiPos === "CA" && [7, 11, 17, 20, 27].includes(num)) initial.push("PE", "PD", "SA");
+          else if (apiPos === "MC" && [8, 10, 21, 23].includes(num)) initial.push("MEI");
+          aptitudes = expandAptitudes(initial);
+        }
       }
 
       const footRaw = getRowField(csvP, "Preferred foot", "preferred_foot", "foot") || p.foot;
@@ -1011,16 +1029,13 @@ export function parseImportedSquadFile(text, fileName = "elenco.json", baseTeamO
       const altPos =
         getRowField(row, "Alternative positions", "alternative_positions", "alt_positions") || "";
 
-      const primaryList = String(rawPos)
-        .split(",")
-        .map((s) => mapFIFAtoDash(s.trim()))
-        .filter(Boolean);
-      const altList = String(altPos)
-        .split(",")
-        .map((s) => mapFIFAtoDash(s.trim()))
-        .filter(Boolean);
-      const aptitudes = [...new Set([...primaryList, ...altList])];
-      if (aptitudes.length === 0) aptitudes.push("MC");
+      const primaryList = parsePosList(rawPos);
+      if (primaryList.length === 0) primaryList.push("MC");
+      const altList = parsePosList(altPos);
+      const aptitudes =
+        primaryList[0] === "GOL"
+          ? ["GOL"]
+          : [...new Set([...primaryList, ...altList])];
 
       const footRaw = getRowField(row, "Preferred foot", "preferred_foot", "foot") || "Right";
       const foot =

@@ -83,13 +83,24 @@ export const calculateMarketValue = (rating, age = 25) => {
 };
 
 /**
+ * Calcula o OVR efetivo do jogador somando o bônus/penalidade do momento (p.form).
+ */
+export const getEffectiveOvr = (p) => {
+  if (!p) return 75;
+  const base = Number(p.baseOvr ?? p.ovr ?? p.rating);
+  const safeBase = Number.isFinite(base) && base > 0 ? base : 75;
+  const form = Number.isFinite(Number(p.form)) ? Number(p.form) : 0;
+  return Math.min(99.9, Math.max(1, Math.round((safeBase + form * 1.5) * 10) / 10));
+};
+
+/**
  * Valor de mercado de um jogador do elenco. Muitos jogadores vindos dos
  * arquivos de time não têm `marketValue`, o que gerava propostas e vendas de €0.
  */
 export const getPlayerMarketValue = (p) => {
   if (!p) return 0;
   if (p.marketValue && p.marketValue > 0) return p.marketValue;
-  const ovr = parseFloat(p.ovr ?? p.rating) || 60;
+  const ovr = parseFloat(p.baseOvr ?? p.ovr ?? p.rating) || 60;
   return calculateMarketValue(ovr, p.age || 25);
 };
 
@@ -103,10 +114,11 @@ export const normalizePlayer = (p) => {
   const base = Number(p.baseOvr ?? p.ovr ?? p.rating);
   const safeBase = Number.isFinite(base) && base > 0 ? base : 75;
   p.baseOvr = safeBase;
-  p.ovr = Math.round(safeBase);
-  p.rating = Number.isFinite(Number(p.rating)) && Number(p.rating) > 0 ? Number(p.rating) : safeBase;
-  p.fitness = Number.isFinite(Number(p.fitness)) ? Number(p.fitness) : 100;
   p.form = Number.isFinite(Number(p.form)) ? Number(p.form) : 0;
+  const effective = getEffectiveOvr(p);
+  p.rating = effective;
+  p.ovr = Math.round(effective);
+  p.fitness = Number.isFinite(Number(p.fitness)) ? Number(p.fitness) : 100;
   p.contractMonths = p.contractMonths ?? 24;
   p.matchStatus = p.matchStatus || "normal";
   p.transferStatus = p.transferStatus || "none";
