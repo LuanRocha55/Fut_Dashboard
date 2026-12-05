@@ -7,6 +7,7 @@
 import { API_KEYS_CONFIG } from "./apiConfig.js";
 import { expandAptitudes } from "./appCore.js";
 import { normalizePlayer } from "./appUtils.js";
+import { logInfo, logWarn } from "./appLogger.js";
 
 const API_FOOTBALL_BASE = "https://v3.football.api-sports.io";
 const THESPORTSDB_BASE = "https://www.thesportsdb.com/api/v1/json/3";
@@ -37,6 +38,15 @@ export function getActiveSyncSource() {
 
 function normText(str) {
   return String(str || "")
+    .replace(/[øØ]/g, "o")
+    .replace(/[łŁ]/g, "l")
+    .replace(/[đĐ]/g, "d")
+    .replace(/[ðÐ]/g, "d")
+    .replace(/ß/g, "ss")
+    .replace(/[æÆ]/g, "ae")
+    .replace(/[œŒ]/g, "oe")
+    .replace(/[þÞ]/g, "th")
+    .replace(/ı/g, "i")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -219,62 +229,113 @@ export function parseCSVText(text) {
   return rows;
 }
 
+function broadRole(pos) {
+  const dash = mapGenericPosition(pos);
+  if (dash === "GOL") return "gk";
+  if (["ZE", "ZD", "LE", "LD"].includes(dash)) return "def";
+  if (["VOL", "MC", "MEI", "ME", "MD"].includes(dash)) return "mid";
+  if (["CA", "SA", "PE", "PD"].includes(dash)) return "atk";
+  return "";
+}
+
 /**
  * Busca um jogador em uma lista de registros CSV/SQLite usando normalização
- * de acentos, iniciais abreviadas ("K. Mbappé") e preferência pelo clube.
+ * de acentos/transliteração, monônimos ("Zubimendi"), iniciais ("K. Mbappé"),
+ * preferência pelo clube e posição.
  */
-export function matchPlayerRecord(apiName, candidates, teamName = "") {
+export function matchPlayerRecord(apiName, candidates, teamName = "", preferredPos = "") {
   if (!apiName || !Array.isArray(candidates) || candidates.length === 0) return null;
 
   const targetNorm = normText(apiName);
   if (!targetNorm) return null;
   const teamNorm = normText(teamName);
+  const prefRole = preferredPos ? broadRole(preferredPos) : "";
+
+  const isSameClub = (c) => {
+    if (!teamNorm) return false;
+    const cTeam = normText(getRowField(c, "Team", "club_name", "club", "team_name", "team"));
+    return Boolean(cTeam && (cTeam === teamNorm || cTeam.includes(teamNorm) || teamNorm.includes(cTeam)));
+  };
+
+  const getCandName = (c) =>
+    normText(getRowField(c, "Name", "short_name", "name", "player_name", "known_as"));
+
+  const targetParts = targetNorm.split(" ").filter(Boolean);
+  const tFirst = targetParts[0] || "";
+  const tLast = targetParts[targetParts.length - 1] || "";
 
   const pickBest = (matches) => {
     if (matches.length === 0) return null;
-    if (matches.length === 1 || !teamNorm) return matches[0];
-    const sameClub = matches.find((c) => {
-      const cTeam = normText(getRowField(c, "Team", "club_name", "club", "team_name", "team"));
-      return cTeam && (cTeam === teamNorm || cTeam.includes(teamNorm) || teamNorm.includes(cTeam));
-    });
-    return sameClub || matches[0];
+    if (matches.length === 1) return matches[0];
+    let best = matches[0];
+    let bestScore = -1;
+    for (const c of matches) {
+      let score = parseIntOrNull(getRowField(c, "OVR", "overall", "ovr")) || 0;
+      if (isSameClub(c)) score += 1000;
+      const cParts = getCandName(c).split(" ").filter(Boolean);
+      if (tFirst.length >= 2 && cParts[0] === tFirst) score += 300;
+      if (prefRole) {
+        const cPos = getRowField(c, "Position", "player_positions", "position");
+        if (cPos && broadRole(cPos) === prefRole) score += 200;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
   };
 
-  // 1. Nome completo exato normalizado
-  const exactMatches = candidates.filter((c) => {
-    const cName = normText(getRowField(c, "Name", "short_name", "name", "player_name", "known_as"));
-    return cName === targetNorm;
-  });
+  // Tier 1: Nome completo exato normalizado
+  const exactMatches = candidates.filter((c) => getCandName(c) === targetNorm);
   if (exactMatches.length > 0) return pickBest(exactMatches);
 
-  // 2. Inicial abreviada + sobrenome exato (ex: "K. Mbappé" vs "Kylian Mbappé")
-  const targetParts = targetNorm.split(" ").filter(Boolean);
+  // Tier 2: Nome multi-palavra (inicial/primeiro nome + sobrenome ou token compartilhado)
+  // Fica antes de monônimos para "David Raya Martin" casar com "David Raya" e não com um "Martin" avulso.
   if (targetParts.length >= 2) {
-    const tFirstInitial = targetParts[0][0];
-    const tLast = targetParts[targetParts.length - 1];
+    const tFirstInitial = tFirst[0];
+    const tTailLong = targetParts.slice(1).filter((t) => t.length >= 4);
 
-    if (tLast.length >= 3) {
-      const abbrevMatches = candidates.filter((c) => {
-        const cName = normText(getRowField(c, "Name", "short_name", "name", "player_name", "known_as"));
-        const cParts = cName.split(" ").filter(Boolean);
-        if (cParts.length < 2) return false;
-        const cFirstInitial = cParts[0][0];
-        const cLast = cParts[cParts.length - 1];
-        return cFirstInitial === tFirstInitial && cLast === tLast;
-      });
-      if (abbrevMatches.length > 0) return pickBest(abbrevMatches);
+    const initialMatches = candidates.filter((c) => {
+      const cName = getCandName(c);
+      const cParts = cName.split(" ").filter(Boolean);
+      if (cParts.length < 2 || cParts[0][0] !== tFirstInitial) return false;
+      const cLast = cParts[cParts.length - 1];
+      if (tLast.length >= 3 && cLast === tLast) return true;
+      const cTailLong = cParts.slice(1).filter((t) => t.length >= 4);
+      return tTailLong.some((tok) => cTailLong.includes(tok));
+    });
+    if (initialMatches.length > 0) return pickBest(initialMatches);
+  }
+
+  // Tier 3: Monônimo / apelido único (ex: "Zubimendi", "Rodri", "Gabriel" do mesmo clube)
+  const mononymMatches = candidates.filter((c) => {
+    const cName = getCandName(c);
+    if (!cName) return false;
+    const cParts = cName.split(" ").filter(Boolean);
+    if (cParts.length === 1 && cName.length >= 4) {
+      if (targetParts.slice(1).includes(cName)) return true;
+      if (cName === tFirst && (isSameClub(c) || !teamNorm)) return true;
+      return false;
     }
+    if (targetParts.length === 1 && targetNorm.length >= 4) {
+      return cParts.includes(targetNorm);
+    }
+    return false;
+  });
+  if (mononymMatches.length > 0) return pickBest(mononymMatches);
 
-    // 3. Sobrenome longo (>= 4) + mesma inicial em algum token
-    if (tLast.length >= 4) {
-      const surnameMatches = candidates.filter((c) => {
-        const cName = normText(getRowField(c, "Name", "short_name", "name", "player_name", "known_as"));
-        const cParts = cName.split(" ").filter(Boolean);
-        if (cParts.length === 0) return false;
-        const cLast = cParts[cParts.length - 1];
-        return cLast === tLast && cParts[0][0] === tFirstInitial;
-      });
-      if (surnameMatches.length > 0) return pickBest(surnameMatches);
+  // Tier 4: Sobrenome distintivo (>= 5 letras) — único no CSV ou com representante no clube
+  if (tLast.length >= 5) {
+    const surnameMatches = candidates.filter((c) => {
+      const cName = getCandName(c);
+      const cParts = cName.split(" ").filter(Boolean);
+      if (cParts.length === 0) return false;
+      const cLast = cParts[cParts.length - 1];
+      return cLast === tLast || (targetParts.length >= 2 && cParts.includes(tLast));
+    });
+    if (surnameMatches.length === 1 || surnameMatches.some(isSameClub)) {
+      return pickBest(surnameMatches);
     }
   }
 
@@ -753,10 +814,14 @@ export async function syncSquadWithAPI(teamName, baseTeamOvr = 75, options = {})
       csvPlayers = await loadLocalCsvCandidates();
     }
 
+    const safeTeamOvr = Math.max(60, Math.min(90, Number(baseTeamOvr) || 75));
+    let matchedCount = 0;
+    const unmatchedLogs = [];
+
     const enriched = rawPlayers.map((p, index) => {
       const csvP = db
         ? lookupInSqlite(db, p.name)
-        : matchPlayerRecord(p.name, csvPlayers, teamName);
+        : matchPlayerRecord(p.name, csvPlayers, teamName, p.position);
 
       const realRating = Number(p.rating);
       const csvOvr = csvP
@@ -765,17 +830,23 @@ export async function syncSquadWithAPI(teamName, baseTeamOvr = 75, options = {})
 
       let baseOvr;
       if (csvOvr !== null && csvOvr > 0) {
+        matchedCount++;
         baseOvr =
           Number.isFinite(realRating) && realRating > 0
             ? Math.round(csvOvr + Math.max(-4, Math.min(4, (realRating - 6.8) * 3)))
             : csvOvr;
       } else if (Number.isFinite(realRating) && realRating > 0) {
-        baseOvr = Math.max(50, Math.min(88, Math.round(62 + (realRating - 6.0) * 14)));
+        baseOvr = Math.max(
+          55,
+          Math.min(86, Math.round(safeTeamOvr - 4 + (realRating - 6.8) * 10)),
+        );
+        unmatchedLogs.push(`${p.name} (nota ${realRating.toFixed(2)} → OVR ${baseOvr})`);
       } else {
         baseOvr = Math.max(
           55,
-          Math.min(82, Math.round((Number(baseTeamOvr) || 75) - 4 + (Math.random() * 6 - 3))),
+          Math.min(82, Math.round(safeTeamOvr - 5 + (Math.random() * 4 - 2))),
         );
+        unmatchedLogs.push(`${p.name} (sem nota → OVR ${baseOvr})`);
       }
       baseOvr = Math.max(45, Math.min(99, baseOvr));
 
@@ -842,6 +913,18 @@ export async function syncSquadWithAPI(teamName, baseTeamOvr = 75, options = {})
 
     const result = finalizeSquadOrdering(enriched);
     result.source = usedSource;
+
+    logInfo(
+      "SYNC",
+      `Sincronizado "${teamName}" via ${usedSource}: ${rawPlayers.length} atletas (${matchedCount} casados no CSV [${csvPlayers.length} linhas], ${unmatchedLogs.length} em fallback)`,
+    );
+    if (unmatchedLogs.length > 0) {
+      logWarn(
+        "SYNC",
+        `Atletas sem correspondência exata no CSV (${teamName}): ${unmatchedLogs.join(", ")}`,
+      );
+    }
+
     return result;
   } catch (error) {
     console.error("Erro no SquadSync:", error);

@@ -1,5 +1,6 @@
 import {
   squad,
+  formations,
   matchInfo,
   ALL_POSITIONS,
   ensureCaptain,
@@ -7,6 +8,7 @@ import {
   registerMatchResult,
   saveToLocal,
 } from "../core/appCore.js";
+import { logInfo, logWarn, logError } from "../core/appLogger.js";
 import { showCustomModal } from "../ui/uiModal.js";
 import { switchMainView } from "../ui/uiMain.js";
 import { setTableView } from "../ui/uiTableView.js";
@@ -143,7 +145,13 @@ export async function openMatchSimulation() {
   if (timeEl) timeEl.innerText = "00'";
   if (scoreEl) scoreEl.innerText = "0 x 0";
   startBtn.style.display = "none";
+  startBtn.disabled = false;
+  startBtn.style.opacity = "1";
+  startBtn.style.cursor = "pointer";
   pauseSimBtn.style.display = "none";
+  pauseSimBtn.disabled = false;
+  pauseSimBtn.style.opacity = "1";
+  pauseSimBtn.style.cursor = "pointer";
   if (subOutList) subOutList.innerHTML = "";
   if (subInList) subInList.innerHTML = "";
   if (confirmSubBtn) {
@@ -362,6 +370,8 @@ export async function openMatchSimulation() {
       updateUI();
       logContainer.innerHTML =
         "<div class='log-entry log-neutral'>Arquivos do adversário carregados! Aguardando o apito inicial...</div>";
+      startBtn.disabled = false;
+      startBtn.style.opacity = "1";
       startBtn.style.display = "block";
     };
   }
@@ -369,6 +379,9 @@ export async function openMatchSimulation() {
   logContainer.innerHTML =
     "<div class='log-entry log-neutral'>Equipes perfiladas. Aguardando o apito do árbitro...</div>";
   startBtn.innerText = "Apito Inicial";
+  startBtn.disabled = false;
+  startBtn.style.opacity = "1";
+  startBtn.style.cursor = "pointer";
   startBtn.style.display = "block";
 
   let minute = 0;
@@ -402,7 +415,30 @@ export async function openMatchSimulation() {
 
   let currentFormation =
     (await Storage.getCurrentFormation()) || coachInfo?.specialty || "4-3-3";
-  let homeActivePlayers = smartAssignToSlots(titularesBase, currentFormation);
+  const hasPranchetaSlots =
+    formations &&
+    Array.isArray(formations[currentFormation]) &&
+    formations[currentFormation].length === 11;
+  let homeActivePlayers = hasPranchetaSlots
+    ? [...titularesBase]
+    : smartAssignToSlots(titularesBase, currentFormation, formations);
+
+  const slotsDiag = getTacticalPositions(currentFormation, formations);
+  const compLabel = isLeagueMatch
+    ? `Liga R${leagueData?.currentRound || "?"}`
+    : isCupMatch
+      ? "Copa"
+      : isContinentalMatch
+        ? "Continental"
+        : "Amistoso";
+  logInfo("MATCH", `Partida aberta (${compLabel}): ${userTeamName} x ${currentOpponent.name}`, {
+    formation: currentFormation,
+    preservedPrancheta: hasPranchetaSlots,
+    startBtnDisabled: Boolean(startBtn?.disabled),
+    lineup: homeActivePlayers.map(
+      (p, idx) => `${idx}:${slotsDiag[idx]?.pos || "?"}->${p?.name || "?"}[${(p?.aptitude || []).join("/")}]`,
+    ),
+  });
 
   const homeBench = squad
     .filter(
@@ -465,6 +501,7 @@ export async function openMatchSimulation() {
       homeActivePlayers = smartAssignToSlots(
         homeActivePlayers,
         currentFormation,
+        formations,
       );
       addLog(
         `📋 ALTERAÇÃO TÁTICA: Time mudou para a formação <strong>${currentFormation}</strong>.`,
@@ -479,7 +516,7 @@ export async function openMatchSimulation() {
     if (!pitch) return;
     pitch.innerHTML = "";
 
-    const tacticalPos = getTacticalPositions(currentFormation);
+    const tacticalPos = getTacticalPositions(currentFormation, formations);
 
     // Iteramos pelos 11 slots reais sem reindexar após expulsões
     homeActivePlayers.forEach((p, slotIdx) => {
@@ -1012,6 +1049,10 @@ export async function openMatchSimulation() {
       cancelPenalties = null;
     }
     clearInterval(simInterval);
+    if (startBtn) {
+      startBtn.disabled = false;
+      startBtn.style.opacity = "1";
+    }
     switchMainView("dashboard");
     setTableView(false);
   };
@@ -1085,6 +1126,7 @@ export async function openMatchSimulation() {
       homeActivePlayers,
       currentFormation,
       currentPlaystyle,
+      formations,
     );
     const awayPowers = calculateMatchPowers(
       awayActivePlayers,
@@ -1180,10 +1222,13 @@ export async function openMatchSimulation() {
         "log-neutral",
       );
       startBtn.innerText = "Rolar a Bola (2º Tempo)";
+      startBtn.disabled = false;
+      startBtn.style.opacity = "1";
       startBtn.style.display = "block";
       pauseSimBtn.style.display = "none";
       setSimControlsDisabled(false);
       renderSubLists();
+      logInfo("MATCH", `Intervalo (45'): ${homeScore} x ${awayScore}`);
       return;
     }
 
@@ -1199,10 +1244,12 @@ export async function openMatchSimulation() {
         "Fim de Papo! Aponta para o centro do gramado o juizão, termina o espetáculo! O placar reflete a emoção do jogo.",
         "log-neutral",
       );
+      logInfo("MATCH", `Fim de jogo (90'): ${userTeamName} ${homeScore} x ${awayScore} ${currentOpponent.name}`);
 
       const showFinalizeButton = () => {
         startBtn.innerText = "Finalizar e Salvar Resultados";
         startBtn.disabled = false;
+        startBtn.style.opacity = "1";
         startBtn.style.display = "block";
         pauseSimBtn.style.display = "none";
         if (opponentSelect && !isLeagueMatch && !isCupMatch && !isContinentalMatch) {
@@ -1212,47 +1259,61 @@ export async function openMatchSimulation() {
           if (isFinalizing) return;
           isFinalizing = true;
           startBtn.disabled = true;
-          const liveRatings = {};
-          [...homeActivePlayers, ...homeBench].forEach((p) => {
-            if (p && p.id !== undefined) {
-              liveRatings[p.id] = p.matchRating || 6.0;
-            }
-          });
-          await handleMatchPostGame({
-            homeScore,
-            awayScore,
-            matchInfo,
-            currentOpponent,
-            homePlayedIds,
-            homeScorersIds,
-            homeCards,
-            homeScorers,
-            awayScorers,
-            homeAssists,
-            awayAssists,
-            leagueData,
-            currentMatchDate,
-            homeInjuriesList,
-            homeFitnessTracker,
-            homeAssistsIds,
-            homeTacklesIds,
-            isLeagueMatch,
-            isCupMatch,
-            leagueMatch,
-            cupMatch,
-            continentalMatch,
-            isHomeInLeague,
-            isHomeInCup,
-            isHomeInContinental,
-            isContinentalMatch,
-            awayActivePlayers,
-            closeSimulationView,
-            squad,
-            applyMatchResults,
-            registerMatchResult,
-            liveRatings,
-            penaltiesResult: matchPenalties,
-          });
+          try {
+            const liveRatings = {};
+            [...homeActivePlayers, ...homeBench].forEach((p) => {
+              if (p && p.id !== undefined) {
+                liveRatings[p.id] = p.matchRating || 6.0;
+              }
+            });
+            await handleMatchPostGame({
+              homeScore,
+              awayScore,
+              matchInfo,
+              currentOpponent,
+              homePlayedIds,
+              homeScorersIds,
+              homeCards,
+              homeScorers,
+              awayScorers,
+              homeAssists,
+              awayAssists,
+              leagueData,
+              currentMatchDate,
+              homeInjuriesList,
+              homeFitnessTracker,
+              homeAssistsIds,
+              homeTacklesIds,
+              isLeagueMatch,
+              isCupMatch,
+              leagueMatch,
+              cupMatch,
+              continentalMatch,
+              isHomeInLeague,
+              isHomeInCup,
+              isHomeInContinental,
+              isContinentalMatch,
+              awayActivePlayers,
+              closeSimulationView,
+              squad,
+              applyMatchResults,
+              registerMatchResult,
+              liveRatings,
+              penaltiesResult: matchPenalties,
+            });
+          } catch (err) {
+            logError("MATCH", "Erro ao finalizar partida", {
+              message: err?.message,
+              stack: err?.stack,
+            });
+            isFinalizing = false;
+            startBtn.disabled = false;
+            showCustomModal(
+              `Erro ao salvar resultado: ${escapeHtml(err?.message || "Erro desconhecido")}`,
+              "alert",
+              "btn-danger",
+            );
+          }
         };
       };
 
@@ -1973,6 +2034,7 @@ export async function openMatchSimulation() {
   };
 
   startBtn.onclick = () => {
+    logInfo("MATCH", `Apito inicial acionado (halfTime=${isHalfTime}, minute=${minute})`);
     if (opponentSelect) opponentSelect.disabled = true;
     isPaused = false;
     selectedOutIdx = -1;

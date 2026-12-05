@@ -3,6 +3,7 @@ import { showScreen } from "./views.js";
 import { initCareerEvents } from "./uiEvents.js";
 import { loadTeams } from "./teams.js";
 import { Storage } from "../core/appStorage.js";
+import { installLogger, logInfo, logError } from "../core/appLogger.js";
 
 let _mainCalled = false;
 
@@ -12,6 +13,8 @@ export async function main() {
     return;
   }
   _mainCalled = true;
+  installLogger();
+  logInfo("INIT", "Sistema inicializado");
   dbgToast("⚙️ Iniciando sistema...", "#333");
   try {
     // 0. Inicialização de Slots (MIGRAÇÃO)
@@ -38,8 +41,10 @@ export async function main() {
     try {
       dbgToast("📋 Carregando lista de times...", "#333");
       teams = await loadTeams();
+      logInfo("INIT", `Times carregados: ${teams.length}`);
       dbgToast(`✅ ${teams.length} times carregados`, "#1a5c2a");
     } catch (e) {
+      logError("INIT", "Erro ao carregar times", { message: e?.message });
       dbgToast("⚠️ Erro ao carregar times: " + e.message, "#8b4000");
     }
 
@@ -71,6 +76,7 @@ export async function main() {
       dbgToast("🆕 Menu pronto!", "#1a5c2a");
     }
   } catch (error) {
+    logError("INIT", "Erro crítico no Main", { message: error?.message, stack: error?.stack });
     dbgToast("❌ ERRO CRÍTICO: " + error.message, "#8b0000", 30000);
     console.error("❌ Erro crítico no Main:", error);
   }

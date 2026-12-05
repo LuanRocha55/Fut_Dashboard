@@ -36,6 +36,49 @@ import {
   parseImportedSquadFile,
   getActiveSyncSource,
 } from "../core/squadSync.js";
+import { AppLogger, logInfo, logError } from "../core/appLogger.js";
+
+async function openDiagnosticsModal() {
+  const logs = AppLogger.getLogs();
+  const errCount = logs.filter((e) => e.level === "ERROR").length;
+  const warnCount = logs.filter((e) => e.level === "WARN").length;
+  const currentTeam = document.getElementById("dashTeamName")?.innerText || "--";
+  const currentFormation = document.getElementById("formationSelect")?.value || "--";
+  const recentText = escapeHtml(
+    logs.length > 0
+      ? AppLogger.formatLogsText({ team: currentTeam, formation: currentFormation })
+          .split("\n")
+          .slice(-85)
+          .join("\n")
+      : "Nenhum log registrado nesta sessão.",
+  );
+
+  const res = await showCustomModal(
+    `
+      <div style="text-align: left; min-width: 320px; max-width: 720px;">
+        <h3 style="color: #fff; margin: 0 0 10px 0;">LOGS DE DIAGNÓSTICO</h3>
+        <div style="display: flex; gap: 12px; font-size: 0.75rem; color: #aaa; margin-bottom: 10px;">
+          <span>Total: <strong style="color:#fff;">${logs.length}</strong></span>
+          <span>Avisos: <strong style="color:#ffaa00;">${warnCount}</strong></span>
+          <span>Erros: <strong style="color:#ff4444;">${errCount}</strong></span>
+        </div>
+        <pre style="background: #0d0d0d; border: 1px solid #2b2b2b; border-radius: 8px; padding: 10px; max-height: 280px; overflow: auto; font-size: 0.7rem; line-height: 1.4; color: #d1d5db; white-space: pre-wrap; word-break: break-word; margin-bottom: 14px;">${recentText}</pre>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button id="copyLogsBtn" class="btn-secondary" style="flex: 1; padding: 10px;">COPIAR</button>
+          <button id="downloadLogsBtn" class="btn-primary" style="flex: 1; padding: 10px;">BAIXAR (.TXT)</button>
+          <button id="clearLogsBtn" class="btn-danger" style="flex: 1; padding: 10px;">LIMPAR</button>
+          <button id="modalBackBtn" class="btn-secondary" style="flex: 1; padding: 10px;">FECHAR</button>
+        </div>
+      </div>
+    `,
+    "custom",
+  );
+
+  if (res === "cleared_logs") {
+    logInfo("LOGS", "Logs de diagnóstico limpos pelo usuário");
+    await openDiagnosticsModal();
+  }
+}
 
 let isEditorInitialized = false;
 let isAppInitialized = false;
@@ -84,6 +127,10 @@ export async function setupEventListeners() {
       if (id === "dashToLeagueBtn") renderLeagueData();
     });
   });
+
+  document
+    .getElementById("headerLogsBtn")
+    ?.addEventListener("click", () => openDiagnosticsModal());
 
   document
     .getElementById("headerHomeBtn")
@@ -456,6 +503,7 @@ export function initCareerEvents(teams) {
     settingsBtn.onclick = async () => {
       dbgToast("⚙️ Abrindo configurações...", "#333");
       const currentKey = localStorage.getItem("FUT_API_KEY") || "";
+      const errCount = AppLogger.getErrorCount();
       const choice = await showCustomModal(
         `
         <div style="text-align:center; min-width: 300px;">
@@ -465,6 +513,10 @@ export function initCareerEvents(teams) {
 
             <button id="editSquadsBtn" class="btn-primary" style="width:100%; padding: 15px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 10px; background: #00aaff15; border: 1px solid #00aaff44; color: #00aaff;">
               <i data-lucide="key"></i> CONFIGURAR CHAVE API-FOOTBALL ${currentKey ? "(ATIVA)" : ""}
+            </button>
+
+            <button id="viewLogsBtn" class="btn-secondary" style="width:100%; padding: 15px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 10px; background: #ffffff0d; border: 1px solid #ffffff22; color: #e5e7eb;">
+              <i data-lucide="terminal"></i> LOGS DE DIAGNÓSTICO (${errCount} ${errCount === 1 ? "erro" : "erros"})
             </button>
 
             <button id="resetAllDataBtn" class="btn-danger" style="width:100%; padding: 15px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 10px; background: #ff444415; border: 1px solid #ff444444; color: #ff4444;">
@@ -515,6 +567,8 @@ export function initCareerEvents(teams) {
             await showCustomModal("Chave da API-Football removida.", "alert", "btn-secondary");
           }
         }
+      } else if (choice === "view_logs") {
+        await openDiagnosticsModal();
       }
     };
   }

@@ -1,4 +1,18 @@
-export function getTacticalPositions(formation) {
+import { getEfootballPosition } from "../tactics/pitchTactics.js";
+
+export function getTacticalPositions(formation, customFormations = null) {
+  if (
+    customFormations &&
+    Array.isArray(customFormations[formation]) &&
+    customFormations[formation].length === 11
+  ) {
+    return customFormations[formation].map((slot) => ({
+      x: Number(slot.l) || 50,
+      y: Number(slot.t) || 50,
+      pos: getEfootballPosition(Number(slot.t) || 50, Number(slot.l) || 50),
+    }));
+  }
+
   const positions = {
     "3-1-4-2": [
       { x: 8, y: 50, pos: "GOL" },
@@ -145,42 +159,42 @@ export function getTacticalPositions(formation) {
     ],
     "4-3-3": [
       { x: 8, y: 50, pos: "GOL" },
-      { x: 25, y: 35, pos: "ZE" },
-      { x: 25, y: 65, pos: "ZD" },
-      { x: 30, y: 12, pos: "LE" },
-      { x: 30, y: 88, pos: "LD" },
-      { x: 45, y: 50, pos: "MC" },
-      { x: 55, y: 28, pos: "MC" },
-      { x: 55, y: 72, pos: "MC" },
-      { x: 75, y: 18, pos: "PE" },
-      { x: 82, y: 50, pos: "CA" },
-      { x: 75, y: 82, pos: "PD" },
+      { x: 20, y: 15, pos: "LE" },
+      { x: 18, y: 35, pos: "ZE" },
+      { x: 18, y: 65, pos: "ZD" },
+      { x: 20, y: 85, pos: "LD" },
+      { x: 35, y: 50, pos: "MC" },
+      { x: 50, y: 25, pos: "MC" },
+      { x: 50, y: 75, pos: "MC" },
+      { x: 78, y: 20, pos: "PE" },
+      { x: 78, y: 80, pos: "PD" },
+      { x: 92, y: 50, pos: "CA" },
     ],
     "4-4-2": [
-      { x: 8, y: 50, pos: "GOL" },
-      { x: 25, y: 35, pos: "ZE" },
-      { x: 25, y: 65, pos: "ZD" },
-      { x: 28, y: 12, pos: "LE" },
-      { x: 28, y: 88, pos: "LD" },
+      { x: 7, y: 50, pos: "GOL" },
+      { x: 25, y: 15, pos: "LE" },
+      { x: 22, y: 35, pos: "ZE" },
+      { x: 22, y: 65, pos: "ZD" },
+      { x: 25, y: 85, pos: "LD" },
+      { x: 50, y: 15, pos: "ME" },
       { x: 50, y: 35, pos: "MC" },
       { x: 50, y: 65, pos: "MC" },
-      { x: 50, y: 15, pos: "ME" },
       { x: 50, y: 85, pos: "MD" },
-      { x: 80, y: 40, pos: "CA" },
-      { x: 80, y: 60, pos: "CA" },
+      { x: 85, y: 35, pos: "CA" },
+      { x: 85, y: 65, pos: "CA" },
     ],
     "4-2-3-1": [
-      { x: 8, y: 50, pos: "GOL" },
-      { x: 25, y: 35, pos: "ZE" },
-      { x: 25, y: 65, pos: "ZD" },
-      { x: 28, y: 12, pos: "LE" },
-      { x: 28, y: 88, pos: "LD" },
-      { x: 42, y: 35, pos: "VOL" },
-      { x: 42, y: 65, pos: "VOL" },
-      { x: 62, y: 50, pos: "MEI" },
-      { x: 60, y: 18, pos: "ME" },
-      { x: 60, y: 82, pos: "MD" },
-      { x: 82, y: 50, pos: "CA" },
+      { x: 5, y: 50, pos: "GOL" },
+      { x: 20, y: 15, pos: "LE" },
+      { x: 18, y: 35, pos: "ZE" },
+      { x: 18, y: 65, pos: "ZD" },
+      { x: 20, y: 85, pos: "LD" },
+      { x: 35, y: 35, pos: "VOL" },
+      { x: 35, y: 65, pos: "VOL" },
+      { x: 65, y: 50, pos: "MEI" },
+      { x: 78, y: 15, pos: "PE" },
+      { x: 78, y: 85, pos: "PD" },
+      { x: 92, y: 50, pos: "CA" },
     ],
     "3-5-2": [
       { x: 8, y: 50, pos: "GOL" },
@@ -209,17 +223,17 @@ export function getTacticalPositions(formation) {
       { x: 82, y: 50, pos: "CA" },
     ],
     "4-1-4-1": [
-      { x: 8, y: 50, pos: "GOL" },
-      { x: 25, y: 35, pos: "ZE" },
-      { x: 25, y: 65, pos: "ZD" },
-      { x: 28, y: 12, pos: "LE" },
-      { x: 28, y: 88, pos: "LD" },
+      { x: 7, y: 50, pos: "GOL" },
+      { x: 25, y: 15, pos: "LE" },
+      { x: 22, y: 35, pos: "ZE" },
+      { x: 22, y: 65, pos: "ZD" },
+      { x: 25, y: 85, pos: "LD" },
       { x: 40, y: 50, pos: "VOL" },
-      { x: 55, y: 35, pos: "MC" },
-      { x: 55, y: 65, pos: "MC" },
-      { x: 55, y: 15, pos: "ME" },
-      { x: 55, y: 85, pos: "MD" },
-      { x: 82, y: 50, pos: "CA" },
+      { x: 60, y: 15, pos: "ME" },
+      { x: 60, y: 35, pos: "MC" },
+      { x: 60, y: 65, pos: "MC" },
+      { x: 60, y: 85, pos: "MD" },
+      { x: 85, y: 50, pos: "CA" },
     ],
     "3-4-3": [
       { x: 8, y: 50, pos: "GOL" },
@@ -268,11 +282,28 @@ function getPlayerOvr(p) {
   return Number(p?.ovr ?? p?.rating) || 0;
 }
 
-export function smartAssignToSlots(players, formation) {
-  const tacticalPos = getTacticalPositions(formation);
+export function smartAssignToSlots(players, formation, customFormations = null) {
+  const tacticalPos = getTacticalPositions(formation, customFormations);
   const assigned = new Array(11).fill(null);
   const expelled = (players || []).filter((p) => p && p.isExpelled);
   const unassigned = (players || []).filter((p) => p && !p.isExpelled);
+
+  const extractBestPrimary = (targetPos) => {
+    let bestIdx = -1;
+    let bestOvr = -1;
+    for (let i = 0; i < unassigned.length; i++) {
+      const p = unassigned[i];
+      const mainPos = normalizePos(p.aptitude?.[0] || "MC");
+      if (mainPos === targetPos) {
+        const ovr = getPlayerOvr(p);
+        if (ovr > bestOvr) {
+          bestOvr = ovr;
+          bestIdx = i;
+        }
+      }
+    }
+    return bestIdx !== -1 ? unassigned.splice(bestIdx, 1)[0] : null;
+  };
 
   const extractBestPlayer = (preferredPosList) => {
     let bestIdx = -1;
@@ -323,7 +354,15 @@ export function smartAssignToSlots(players, formation) {
     CA: ["CA", "SA", "PE", "PD"],
   };
 
-  // Fase 1: Preenchimento por aptidão primária/secundária
+  // Fase 1A: Preenchimento estrito pela posição primária exata (evita que ZE roube LE/LD)
+  tacticalPos.forEach((slot, sIdx) => {
+    if (assigned[sIdx]) return;
+    const normSlot = normalizePos(slot.pos);
+    const exactPlayer = extractBestPrimary(normSlot);
+    if (exactPlayer) assigned[sIdx] = exactPlayer;
+  });
+
+  // Fase 1B: Preenchimento restante por fallback / aptidão secundária
   tacticalPos.forEach((slot, sIdx) => {
     if (assigned[sIdx]) return;
     const normSlot = normalizePos(slot.pos);
@@ -378,8 +417,9 @@ export function calculateMatchPowers(
   activePlayers,
   currentFormation,
   currentPlaystyle = "balanced",
+  customFormations = null,
 ) {
-  const tacticalPos = getTacticalPositions(currentFormation);
+  const tacticalPos = getTacticalPositions(currentFormation, customFormations);
   const list = activePlayers || [];
 
   let atkSum = 0;

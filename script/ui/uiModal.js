@@ -109,6 +109,48 @@ export function showCustomModal(
           };
         }
 
+        const viewLogsBtn = document.getElementById("viewLogsBtn");
+        if (viewLogsBtn) {
+          viewLogsBtn.onclick = () => {
+            cleanup();
+            resolve("view_logs");
+          };
+        }
+
+        const copyLogsBtn = document.getElementById("copyLogsBtn");
+        if (copyLogsBtn) {
+          copyLogsBtn.onclick = async () => {
+            const text = window.AppLogger?.formatLogsText() || "";
+            try {
+              if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(text);
+                copyLogsBtn.innerText = "COPIADO!";
+                setTimeout(() => {
+                  copyLogsBtn.innerText = "COPIAR";
+                }, 1500);
+              }
+            } catch {
+              // ignore clipboard block
+            }
+          };
+        }
+
+        const downloadLogsBtn = document.getElementById("downloadLogsBtn");
+        if (downloadLogsBtn) {
+          downloadLogsBtn.onclick = () => {
+            window.AppLogger?.downloadLogsFile();
+          };
+        }
+
+        const clearLogsBtn = document.getElementById("clearLogsBtn");
+        if (clearLogsBtn) {
+          clearLogsBtn.onclick = () => {
+            window.AppLogger?.clearLogs();
+            cleanup();
+            resolve("cleared_logs");
+          };
+        }
+
         const modalBackBtn = document.getElementById("modalBackBtn");
         if (modalBackBtn) {
           modalBackBtn.onclick = () => {
