@@ -11,8 +11,30 @@ export function showCustomModal(
     const btnCancel = document.getElementById("customModalCancel");
 
     msgEl.innerHTML = message;
+    if (window.lucide) window.lucide.createIcons();
     btnOk.className = confirmClass;
     inputEl.value = "";
+
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cleanup();
+        resolve(type === "prompt" ? null : type === "alert" ? true : false);
+      } else if (e.key === "Enter" && type === "prompt" && document.activeElement === inputEl) {
+        e.preventDefault();
+        cleanup();
+        resolve(inputEl.value);
+      }
+    };
+
+    const cleanup = () => {
+      modal.classList.remove("show");
+      btnOk.onclick = null;
+      btnCancel.onclick = null;
+      document.removeEventListener("keydown", onKeyDown);
+    };
+
+    document.addEventListener("keydown", onKeyDown);
 
     if (type === "prompt") {
       inputEl.style.display = "block";
@@ -27,7 +49,6 @@ export function showCustomModal(
       inputEl.style.display = "none";
       btnOk.style.display = "none";
       btnCancel.style.display = "none";
-      // Setup custom listeners in the next tick
       setTimeout(() => {
         const maleBtn = document.getElementById("modalSelectMale");
         const femaleBtn = document.getElementById("modalSelectFemale");
@@ -101,12 +122,6 @@ export function showCustomModal(
       btnOk.style.display = "block";
       btnCancel.style.display = "block";
     }
-
-    const cleanup = () => {
-      modal.classList.remove("show");
-      btnOk.onclick = null;
-      btnCancel.onclick = null;
-    };
 
     btnOk.onclick = () => {
       cleanup();

@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- Política de Segurança para o Electron -->
     <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https://*.api-sports.io https://*.api-football.com https://flagcdn.com https://www.thesportsdb.com; connect-src 'self' https://v3.football.api-sports.io https://www.thesportsdb.com; font-src 'self' https://fonts.gstatic.com;">
+        content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https://*.api-sports.io https://*.api-football.com https://flagcdn.com https://*.thesportsdb.com; connect-src 'self' https://v3.football.api-sports.io https://www.thesportsdb.com; font-src 'self' https://fonts.gstatic.com;">
     <title>FutDashboard</title>
     <!-- CSS do Sistema -->
     <link rel="stylesheet" href="css/base.css">
@@ -152,7 +152,6 @@
             <!-- Cards de times injetados via JS -->
         </div>
     </div>
-    </div>
 
     <div id="mainApp" class="main-app-container" style="display: none;">
 
@@ -199,6 +198,8 @@
                         <button id="exportImageBtn" class="btn-secondary">PNG</button>
                         <button id="exportJsonBtn" class="btn-secondary">JSON</button>
                     </div>
+                    <button id="importSquadBtn" class="btn-secondary" style="width: 100%; margin-top: 8px;">Importar Elenco (JSON/CSV)</button>
+                    <input type="file" id="importSquadInput" accept=".json,.csv" style="display: none;">
                     <button id="sidebarSimulateMatchBtn" class="btn-warning btn-sim-sidebar">IR PARA O JOGO ➔</button>
                 </section>
 
@@ -1097,7 +1098,7 @@
                                                 <tr>
                                                     <td colspan="3"
                                                         style="text-align: center; color: #888; padding: 20px;">
-                                                        Atualize seu arquivo league.js para exibir</td>
+                                                        Sem dados registrados ainda.</td>
                                                 </tr>
                                             </tbody>
                                         </table>
@@ -1128,7 +1129,7 @@
                                                 <tr>
                                                     <td colspan="3"
                                                         style="text-align: center; color: #888; padding: 20px;">
-                                                        Atualize seu arquivo league.js para exibir</td>
+                                                        Sem dados registrados ainda.</td>
                                                 </tr>
                                             </tbody>
                                         </table>

@@ -1,4 +1,5 @@
 import { matchInfo } from "../core/appCore.js";
+import { isGoalkeeper } from "../core/appUtils.js";
 
 export const REFEREES = [
   {
@@ -37,34 +38,137 @@ export function getRandomReferee() {
   return REFEREES[Math.floor(Math.random() * REFEREES.length)];
 }
 
+export function synthesizeOpponentSquad(teamName = "Adversário", ovr = 75) {
+  const baseOvr = Math.max(55, Math.min(92, Math.round(Number(ovr) || 75)));
+  const clampStat = (v) => Math.max(35, Math.min(95, Math.round(v)));
+
+  const firstNames = [
+    "Lucas", "Gabriel", "Mateus", "Rafael", "Bruno", "Felipe", "Rodrigo",
+    "Pedro", "Thiago", "André", "Daniel", "Carlos", "Marcos", "João",
+    "Eduardo", "Gustavo", "Leonardo", "Diego",
+  ];
+  const lastNames = [
+    "Silva", "Santos", "Oliveira", "Souza", "Costa", "Pereira", "Almeida",
+    "Ferreira", "Rodrigues", "Gomes", "Lima", "Ribeiro", "Martins", "Carvalho",
+    "Mendes", "Barbosa", "Nunes", "Rocha",
+  ];
+
+  let seed = 0;
+  for (let i = 0; i < teamName.length; i++) {
+    seed = (seed * 31 + teamName.charCodeAt(i)) >>> 0;
+  }
+
+  const slots = [
+    { pos: "GOL", status: "titular", num: 1 },
+    { pos: "LE", status: "titular", num: 6 },
+    { pos: "ZE", status: "titular", num: 4 },
+    { pos: "ZD", status: "titular", num: 3 },
+    { pos: "LD", status: "titular", num: 2 },
+    { pos: "VOL", status: "titular", num: 5 },
+    { pos: "MC", status: "titular", num: 8 },
+    { pos: "MEI", status: "titular", num: 10 },
+    { pos: "PE", status: "titular", num: 11 },
+    { pos: "CA", status: "titular", num: 9 },
+    { pos: "PD", status: "titular", num: 7 },
+    { pos: "GOL", status: "reserva", num: 12 },
+    { pos: "ZE", status: "reserva", num: 13 },
+    { pos: "LE", status: "reserva", num: 16 },
+    { pos: "VOL", status: "reserva", num: 14 },
+    { pos: "MC", status: "reserva", num: 18 },
+    { pos: "PE", status: "reserva", num: 17 },
+    { pos: "CA", status: "reserva", num: 19 },
+  ];
+
+  return slots.map((slot, idx) => {
+    const fName = firstNames[(seed + idx * 3) % firstNames.length];
+    const lName = lastNames[(seed + idx * 5) % lastNames.length];
+    const delta = ((seed + idx) % 7) - 3;
+    const pOvr = clampStat(baseOvr + delta - (slot.status === "reserva" ? 3 : 0));
+    const isGK = slot.pos === "GOL";
+
+    const stats = isGK
+      ? {
+          alc: clampStat(pOvr),
+          seg: clampStat(pOvr - 1),
+          esp: clampStat(pOvr - 2),
+          ref: clampStat(pOvr + 1),
+          pos: clampStat(pOvr),
+          vel: 45,
+          sta: 85,
+        }
+      : {
+          vel: clampStat(pOvr + (["PE", "PD", "LE", "LD"].includes(slot.pos) ? 4 : -2)),
+          fin: clampStat(pOvr + (["CA", "SA", "PE", "PD"].includes(slot.pos) ? 4 : -8)),
+          pas: clampStat(pOvr + (["MC", "MEI", "VOL"].includes(slot.pos) ? 4 : -2)),
+          dri: clampStat(pOvr + (["MEI", "PE", "PD", "CA"].includes(slot.pos) ? 3 : -4)),
+          def: clampStat(pOvr + (["ZE", "ZD", "LE", "LD", "VOL"].includes(slot.pos) ? 4 : -18)),
+          fis: clampStat(pOvr + (["ZE", "ZD", "VOL", "CA"].includes(slot.pos) ? 3 : -3)),
+          sta: clampStat(78 + ((seed + idx) % 12)),
+        };
+
+    return {
+      id: 900000 + idx + 1,
+      number: slot.num,
+      name: `${fName} ${lName}`,
+      ovr: pOvr,
+      rating: pOvr,
+      status: slot.status,
+      aptitude: [slot.pos],
+      age: 21 + ((seed + idx) % 10),
+      foot: idx % 4 === 1 ? "Canhoto" : "Destro",
+      stats,
+    };
+  });
+}
+
 export async function loadOpponentData(selectedValue, leagueData = null) {
+  if (!selectedValue || typeof selectedValue !== "string") {
+    selectedValue = "generic";
+  }
+
   if (selectedValue.startsWith("abs_")) {
     let teamName = "Adversário Genérico";
     let ovr = 75;
     if (leagueData) {
       let t = null;
       if (leagueData.divisions) {
-        for (let d of leagueData.divisions) {
+        for (const d of leagueData.divisions) {
           t = d.table.find((x) => x.id === selectedValue);
           if (t) break;
         }
-      } else {
+      } else if (leagueData.table) {
         t = leagueData.table.find((x) => x.id === selectedValue);
+      }
+      if (!t && leagueData.cup?.teams) {
+        t = leagueData.cup.teams.find((x) => x.id === selectedValue);
+      }
+      if (!t && leagueData.continentalCup?.teams) {
+        t = leagueData.continentalCup.teams.find((x) => x.id === selectedValue);
       }
       if (t) {
         teamName = t.name;
         ovr = t.ovr || 75;
       }
     }
-    return { name: teamName, atk: ovr, def: ovr, squad: [], fullSquad: [] };
+    const fullSquad = synthesizeOpponentSquad(teamName, ovr);
+    return {
+      name: teamName,
+      atk: ovr,
+      def: ovr,
+      squad: fullSquad.filter((p) => p.status === "titular"),
+      fullSquad,
+    };
   }
 
   if (selectedValue === "generic") {
+    const teamName = matchInfo.away || "Adversário Genérico";
+    const fullSquad = synthesizeOpponentSquad(teamName, 68);
     return {
-      name: matchInfo.away || "Adversário Genérico",
-      atk: 65,
-      def: 65,
-      squad: [],
+      name: teamName,
+      atk: 68,
+      def: 68,
+      squad: fullSquad.filter((p) => p.status === "titular"),
+      fullSquad,
     };
   }
 
@@ -74,10 +178,11 @@ export async function loadOpponentData(selectedValue, leagueData = null) {
     });
     if (res.ok) {
       const oppData = await res.json();
-      const oppTitulares = (oppData.squad || []).filter(
-        (p) => p.status === "titular",
-      );
-      const len = oppTitulares.length > 0 ? oppTitulares.length : 11;
+      const allPlayers = oppData.squad || [];
+      const oppTitulares = allPlayers.filter((p) => p.status === "titular");
+      const activeList =
+        oppTitulares.length >= 11 ? oppTitulares.slice(0, 11) : allPlayers.slice(0, 11);
+      const len = activeList.length > 0 ? activeList.length : 11;
 
       return {
         name:
@@ -85,38 +190,40 @@ export async function loadOpponentData(selectedValue, leagueData = null) {
           oppData.matchInfo?.away ||
           "Adversário Desconhecido",
         atk:
-          oppTitulares.reduce(
-            (sum, p) => sum + ((p.stats?.fin || 65) + (p.stats?.vel || 65)) / 2,
+          activeList.reduce(
+            (sum, p) => sum + ((p.stats?.fin ?? 65) + (p.stats?.vel ?? 65)) / 2,
             0,
           ) / len,
         def:
-          oppTitulares.reduce(
-            (sum, p) => sum + ((p.stats?.def || 65) + (p.stats?.fis || 65)) / 2,
+          activeList.reduce(
+            (sum, p) => sum + ((p.stats?.def ?? 65) + (p.stats?.fis ?? 65)) / 2,
             0,
           ) / len,
-        squad: oppTitulares,
-        fullSquad: oppData.squad || [],
+        squad: activeList,
+        fullSquad: allPlayers,
       };
     }
   } catch (e) {
     console.error("Erro ao carregar o arquivo:", e);
   }
+
+  const fallbackSquad = synthesizeOpponentSquad("Adversário", 65);
   return {
     name: "Adversário (Erro de Leitura)",
     atk: 65,
     def: 65,
-    squad: [],
-    fullSquad: [],
+    squad: fallbackSquad.filter((p) => p.status === "titular"),
+    fullSquad: fallbackSquad,
   };
 }
 
 export function getTeamAtk(activePlayers) {
-  const onPitch = activePlayers.filter((p) => !p.isExpelled);
+  const onPitch = (activePlayers || []).filter((p) => p && !p.isExpelled);
   if (onPitch.length === 0) return 10;
   return (
     (onPitch.reduce((sum, p) => {
-      const baseAtk = (p.stats?.fin || 50) * 0.6 + (p.stats?.vel || 50) * 0.4;
-      const staminaMult = 0.5 + p.currentStamina / 200; // Mínimo 0.5, Máximo 1.0
+      const baseAtk = (p.stats?.fin ?? 50) * 0.6 + (p.stats?.vel ?? 50) * 0.4;
+      const staminaMult = 0.5 + (p.currentStamina ?? 100) / 200;
       return sum + baseAtk * staminaMult;
     }, 0) /
       onPitch.length) *
@@ -125,12 +232,15 @@ export function getTeamAtk(activePlayers) {
 }
 
 export function getTeamDef(activePlayers) {
-  const onPitch = activePlayers.filter((p) => !p.isExpelled);
+  const onPitch = (activePlayers || []).filter((p) => p && !p.isExpelled);
   if (onPitch.length === 0) return 10;
   return (
     (onPitch.reduce((sum, p) => {
-      const baseDef = (p.stats?.def || 50) * 0.7 + (p.stats?.fis || 50) * 0.3;
-      const staminaMult = 0.5 + p.currentStamina / 200;
+      const s = p.stats || {};
+      const baseDef = isGoalkeeper(p)
+        ? ((s.ref ?? 70) + (s.pos ?? 70) + (s.alc ?? 70)) / 3
+        : (s.def ?? 50) * 0.7 + (s.fis ?? 50) * 0.3;
+      const staminaMult = 0.5 + (p.currentStamina ?? 100) / 200;
       return sum + baseDef * staminaMult;
     }, 0) /
       onPitch.length) *
@@ -144,17 +254,16 @@ export function degradeStamina(
   homeFitnessTracker,
   staminaDrainFactor = 1.0,
 ) {
-  players
-    .filter((p) => !p.isExpelled)
+  (players || [])
+    .filter((p) => p && !p.isExpelled)
     .forEach((p) => {
-      const isGK = p.aptitude && (p.aptitude[0] === "GL" || p.aptitude[0] === "GOL");
+      const isGK = isGoalkeeper(p);
       const sta = p.stats?.sta || p.stats?.stm || (isGK ? 90 : 75);
 
-      // Perda de estamina: Suavizada para durar mais o jogo todo
       let loss = ((100 - sta) * 0.03 + 0.4) * staminaDrainFactor;
-      if (isGK) loss = loss * 0.02; // Goleiros agora perdem quase nada por minuto
+      if (isGK) loss = loss * 0.02;
 
-      p.currentStamina = Math.max(5, p.currentStamina - loss);
+      p.currentStamina = Math.max(5, (p.currentStamina ?? 100) - loss);
       if (isHome && homeFitnessTracker)
         homeFitnessTracker[p.id] = p.currentStamina;
     });

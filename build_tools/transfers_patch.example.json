@@ -1,0 +1,35 @@
+{
+  "_comment": "Exemplo de patch declarativo 2026. Copie para seu arquivo e teste com: node build_tools/update_squads.js --source=patch --patch=./meu_patch.json --dry-run",
+  "transfers": [
+    {
+      "player": "Trent Alexander-Arnold",
+      "from": "Liverpool",
+      "to": "Real Madrid",
+      "number": 12,
+      "ovr": 87
+    }
+  ],
+  "updates": [
+    {
+      "team": "Real Madrid",
+      "player": "Kylian Mbappé",
+      "ovr": 92,
+      "age": 27
+    }
+  ],
+  "additions": [
+    {
+      "team": "Real Madrid",
+      "player": {
+        "name": "Joan Martínez",
+        "ovr": 72,
+        "age": 18,
+        "number": 35,
+        "aptitude": ["ZE", "ZD"],
+        "nationality": "Spain",
+        "foot": "Destro"
+      }
+    }
+  ],
+  "removals": []
+}

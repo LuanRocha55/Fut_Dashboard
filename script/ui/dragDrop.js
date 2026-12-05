@@ -1,72 +1,12 @@
-import { dbgToast } from "./uiUtils.js";
 import { highlightZones, clearZones } from "./zones.js";
-import { switchMainView, showScreen } from "./views.js";
-import {
-  loadTeams,
-  loadBadgesLazy,
-  loadLeagueLogosLazy,
-  renderVisualTeams,
-} from "./teams.js";
-import {
-  renderApp,
-  render,
-  renderBench,
-  renderMatchHistory,
-  renderTeamStats,
-  renderPitchPlayers,
-  updateTeamStatsUI,
-  renderTeamChemistry,
-  updateDashboardCoach,
-} from "./render.js";
-import { main } from "./init.js";
-
-import {
-  squad,
-  formations,
-  ALL_POSITIONS,
-  initSystem,
-  performSwap,
-  downloadJSON,
-  resetFormationAlignment,
-  calculateOVR,
-  saveToLocal,
-  healSquad,
-  matchHistory,
-  matchInfo,
-  ensureCaptain,
-} from "../core/appCore.js";
-import {
-  getEfootballPosition,
-  checkPositionFit,
-  swapTitulares,
-  handlePlayerMove,
-  autoFillTeam,
-} from "../tactics/pitchTactics.js";
-import { openMatchSimulation } from "../simulation/simMain.js";
-import {
-  getRatingColor,
-  getStarsHTML,
-  getFormHTML,
-  getMatchStatusHTML,
-  drawRadar,
-  normalizeTeamName,
-} from "./uiGraphics.js";
+import { render } from "./render.js";
+import { squad, performSwap, saveToLocal } from "../core/appCore.js";
+import { handlePlayerMove } from "../tactics/pitchTactics.js";
 import { showCustomModal } from "./uiModal.js";
-import { normalizeStr } from "../core/appUtils.js";
-import { initEditorEvents, openMenu } from "../player/playerEditor.js";
-import {
-  initTableEvents,
-  isTableView,
-  renderTable,
-  setTableView,
-} from "./uiTableView.js";
-import { initLeagueEvents, autoInitLeague } from "../league/leagueMain.js";
-import { renderLeagueData } from "../league/leagueRenderer.js";
-import { Storage } from "../core/appStorage.js";
 
 export function handleSubstitution(reserveId, dropX, dropY) {
-  let closestTitularId = null,
-    minDistance = Infinity;
+  let closestTitularId = null;
+  let minDistance = Infinity;
   document.querySelectorAll(".player").forEach((playerEl) => {
     const rect = playerEl.getBoundingClientRect();
     const distance = Math.hypot(
@@ -83,7 +23,6 @@ export function handleSubstitution(reserveId, dropX, dropY) {
     performSwap(closestTitularId, reserveId);
     render();
   } else {
-    // Drop em área vazia: Tenta encontrar o primeiro slot null nos titulares (0-10)
     let firstEmptySlot = -1;
     for (let i = 0; i < 11; i++) {
       if (squad[i] === null) {
@@ -107,7 +46,6 @@ export function handleSubstitution(reserveId, dropX, dropY) {
         render();
       }
     } else if (closestTitularId) {
-      // Se estiver cheio, troca com o mais próximo independente da distância (melhor UX)
       performSwap(closestTitularId, reserveId);
       render();
     }
@@ -119,7 +57,7 @@ export function initDragAndDrop() {
     res.draggable = true;
     res.ondragstart = (e) => {
       e.dataTransfer.setData("reserveId", res.dataset.id);
-      const p = squad.find((x) => x.id === parseInt(res.dataset.id, 10));
+      const p = squad.find((x) => x && x.id === parseInt(res.dataset.id, 10));
       if (p) highlightZones(p);
     };
     res.ondragend = clearZones;
@@ -131,11 +69,11 @@ export function initDragAndDrop() {
     res.ondrop = (e) => {
       e.preventDefault();
       res.style.borderColor = "";
-      clearZones(); // Limpa as zonas do campo ao dropar no banco
+      clearZones();
       const pId = e.dataTransfer.getData("playerId");
       if (pId) {
         const resPlayer = squad.find(
-          (x) => x.id === parseInt(res.dataset.id, 10),
+          (x) => x && x.id === parseInt(res.dataset.id, 10),
         );
         if (
           resPlayer &&
@@ -154,37 +92,40 @@ export function initDragAndDrop() {
       }
     };
   });
+
   const pitch = document.getElementById("pitch");
-  pitch.ondragover = (e) => {
-    e.preventDefault();
-    pitch.classList.add("drag-over");
-  };
-  pitch.ondragleave = () => pitch.classList.remove("drag-over");
-  pitch.ondrop = (e) => {
-    e.preventDefault();
-    clearZones();
-    const reserveId = e.dataTransfer.getData("reserveId");
-    if (reserveId) {
-      const resPlayer = squad.find((x) => x.id === parseInt(reserveId, 10));
-      if (
-        resPlayer &&
-        (resPlayer.matchStatus === "red" || resPlayer.matchStatus === "injury")
-      ) {
-        showCustomModal(
-          "Jogadores suspensos ou machucados não podem ser escalados.",
-          "alert",
-          "btn-danger",
-        );
-        return;
+  if (pitch) {
+    pitch.ondragover = (e) => {
+      e.preventDefault();
+      pitch.classList.add("drag-over");
+    };
+    pitch.ondragleave = () => pitch.classList.remove("drag-over");
+    pitch.ondrop = (e) => {
+      e.preventDefault();
+      clearZones();
+      const reserveId = e.dataTransfer.getData("reserveId");
+      if (reserveId) {
+        const resPlayer = squad.find((x) => x && x.id === parseInt(reserveId, 10));
+        if (
+          resPlayer &&
+          (resPlayer.matchStatus === "red" || resPlayer.matchStatus === "injury")
+        ) {
+          showCustomModal(
+            "Jogadores suspensos ou machucados não podem ser escalados.",
+            "alert",
+            "btn-danger",
+          );
+          return;
+        }
+        return handleSubstitution(parseInt(reserveId, 10), e.clientX, e.clientY);
       }
-      return handleSubstitution(parseInt(reserveId, 10), e.clientX, e.clientY);
-    }
-    const playerId = e.dataTransfer.getData("playerId");
-    if (playerId) {
-      handlePlayerMove(parseInt(playerId, 10), e.clientX, e.clientY);
-      render();
-    }
-  };
+      const playerId = e.dataTransfer.getData("playerId");
+      if (playerId) {
+        handlePlayerMove(parseInt(playerId, 10), e.clientX, e.clientY);
+        render();
+      }
+    };
+  }
 
   const benchList = document.getElementById("benchList");
   if (benchList) {
@@ -197,8 +138,10 @@ export function initDragAndDrop() {
         if (pIdx !== -1 && pIdx < 11) {
           const p = squad[pIdx];
           p.status = "reserva";
-          squad[pIdx] = null; // Libera o slot no campo
-          squad.push(p); // Adiciona ao final do banco
+          // Mantém o array compacto movendo o titular para o banco e puxando o 1º reserva apto se quiser
+          squad.splice(pIdx, 1);
+          squad.push(p);
+          if (squad[10]) squad[10].status = "titular";
           saveToLocal();
           render();
         }

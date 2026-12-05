@@ -3,8 +3,25 @@
  * new Date("2024-07-01") é interpretado como UTC e, no Brasil (UTC-3),
  * vira 30/06 — o que fechava a janela de transferências e errava o calendário.
  */
+export const escapeHtml = (value) => {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+};
+
+export const isGoalkeeper = (player) => {
+  const pos = player?.aptitude?.[0];
+  return pos === "GOL" || pos === "GL";
+};
+
 export const parseGameDate = (gameDate) => {
-  if (gameDate instanceof Date) return new Date(gameDate.getTime());
+  if (gameDate instanceof Date) {
+    return isNaN(gameDate.getTime()) ? new Date() : new Date(gameDate.getTime());
+  }
   if (typeof gameDate === "string") {
     const m = gameDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (m) return new Date(+m[1], +m[2] - 1, +m[3], 12, 0, 0);
@@ -15,9 +32,10 @@ export const parseGameDate = (gameDate) => {
 
 /** Formata um Date local como "AAAA-MM-DD" (formato salvo no coachInfo). */
 export const toGameDateStr = (date) => {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
+  const valid = date instanceof Date && !isNaN(date.getTime()) ? date : parseGameDate(date);
+  const y = valid.getFullYear();
+  const m = String(valid.getMonth() + 1).padStart(2, "0");
+  const d = String(valid.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 };
 
@@ -50,7 +68,7 @@ export const normalizeStr = (str) => {
  * Calcula o valor de mercado baseado em OVR e Idade
  */
 export const calculateMarketValue = (rating, age = 25) => {
-  const r = parseFloat(rating) || 50;
+  const r = Math.max(1, parseFloat(rating) || 50);
   // Nova base: 80 OVR ~ 30M | 90 OVR ~ 150M | 95 OVR ~ 250M
   let base = Math.pow(r / 55, 6.5) * 1000000;
   
@@ -71,21 +89,49 @@ export const calculateMarketValue = (rating, age = 25) => {
 export const getPlayerMarketValue = (p) => {
   if (!p) return 0;
   if (p.marketValue && p.marketValue > 0) return p.marketValue;
-  const ovr = parseFloat(p.ovr || p.rating) || 60;
+  const ovr = parseFloat(p.ovr ?? p.rating) || 60;
   return calculateMarketValue(ovr, p.age || 25);
+};
+
+export const normalizePlayer = (p) => {
+  if (!p || typeof p !== "object") return null;
+  if (Array.isArray(p.aptitude) && p.aptitude.length > 0) {
+    p.aptitude = p.aptitude.map((pos) => (pos === "GL" ? "GOL" : pos));
+  } else {
+    p.aptitude = ["MC"];
+  }
+  const base = Number(p.baseOvr ?? p.ovr ?? p.rating);
+  const safeBase = Number.isFinite(base) && base > 0 ? base : 75;
+  p.baseOvr = safeBase;
+  p.ovr = Math.round(safeBase);
+  p.rating = Number.isFinite(Number(p.rating)) && Number(p.rating) > 0 ? Number(p.rating) : safeBase;
+  p.fitness = Number.isFinite(Number(p.fitness)) ? Number(p.fitness) : 100;
+  p.form = Number.isFinite(Number(p.form)) ? Number(p.form) : 0;
+  p.contractMonths = p.contractMonths ?? 24;
+  p.matchStatus = p.matchStatus || "normal";
+  p.transferStatus = p.transferStatus || "none";
+  if (!Array.isArray(p.playstyles)) {
+    p.playstyles = p.playstyle ? [p.playstyle] : [];
+  }
+  if (!p.marketValue || p.marketValue <= 0) {
+    p.marketValue = getPlayerMarketValue(p);
+  }
+  return p;
 };
 
 /**
  * Formata valores numéricos para moeda (Ex: € 150.5M)
  */
 export const formatMoney = (value) => {
-  const isNegative = value < 0;
-  const abs = Math.abs(value);
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "€0";
+  const isNegative = num < 0;
+  const abs = Math.abs(num);
   const sign = isNegative ? "-" : "";
   if (abs >= 1e9) return `${sign}€${(abs / 1e9).toFixed(2)}B`;
   if (abs >= 1e6) return `${sign}€${(abs / 1e6).toFixed(1)}M`;
   if (abs >= 1e3) return `${sign}€${(abs / 1e3).toFixed(0)}K`;
-  return `${sign}€${abs}`;
+  return `${sign}€${Math.round(abs)}`;
 };
 
 /**

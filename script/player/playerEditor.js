@@ -1,9 +1,7 @@
 import {
   squad,
-  activePlayerId,
   setActivePlayerId,
   removePlayer,
-  updatePlayerData,
 } from "../core/appCore.js";
 import { showCustomModal } from "../ui/uiModal.js";
 import { renderApp } from "../ui/uiMain.js";
@@ -12,6 +10,9 @@ import {
   getPlayerMarketValue,
   formatGameDateShort,
   getTransferWindowMonthsLabel,
+  isTransferWindowOpen,
+  escapeHtml,
+  isGoalkeeper,
 } from "../core/appUtils.js";
 import { Storage } from "../core/appStorage.js";
 
@@ -24,10 +25,22 @@ export async function openMenu(id) {
   renderPlayerDetail(id);
 }
 
+function checkMinimumSquadRestriction(player) {
+  const validSquad = squad.filter(Boolean);
+  if (validSquad.length <= 11) {
+    return "Você precisa manter pelo menos 11 jogadores no elenco para disputar as partidas.";
+  }
+  if (isGoalkeeper(player)) {
+    const gkCount = validSquad.filter((pl) => isGoalkeeper(pl)).length;
+    if (gkCount <= 1) {
+      return "Você precisa manter pelo menos 1 goleiro no elenco.";
+    }
+  }
+  return null;
+}
+
 export async function sellPlayer(id) {
   const coach = await Storage.getCoachInfo();
-  const { isTransferWindowOpen } = await import("../core/appUtils.js");
-
   const calType = coach?.calendarType || "eu";
   if (!coach || !isTransferWindowOpen(coach.currentDate, calType)) {
     showCustomModal(
@@ -38,42 +51,71 @@ export async function sellPlayer(id) {
     return;
   }
 
-  const p = squad.find((x) => x.id === id);
-  // Antes usava p.marketValue (geralmente vazio) e a venda rendia €0
-  const sellValue = p ? Math.round(getPlayerMarketValue(p) * 0.8) : 0;
+  const p = squad.filter(Boolean).find((x) => x.id === id);
+  if (!p) {
+    showCustomModal("Jogador não encontrado no elenco.", "alert", "btn-warning");
+    return;
+  }
+
+  const restriction = checkMinimumSquadRestriction(p);
+  if (restriction) {
+    showCustomModal(restriction, "alert", "btn-warning");
+    return;
+  }
+
+  const sellValue = Math.round(getPlayerMarketValue(p) * 0.8);
+  const safeName = escapeHtml(p.name);
 
   const proceed = await showCustomModal(
-    `Deseja vender <strong>${p ? p.name : "este jogador"}</strong>?<br><br>Retorno financeiro: <strong>${formatMoney(sellValue)}</strong>.`,
+    `Deseja vender <strong>${safeName}</strong>?<br><br>Retorno financeiro: <strong>${formatMoney(sellValue)}</strong>.`,
     "confirm",
     "btn-danger",
   );
 
   if (proceed) {
-    coach.budget += sellValue;
-    if (!coach.transactions) coach.transactions = [];
-    coach.transactions.push({
+    const latestCoach = (await Storage.getCoachInfo()) || coach;
+    latestCoach.budget = (Number(latestCoach.budget) || 0) + sellValue;
+    if (!latestCoach.transactions) latestCoach.transactions = [];
+    latestCoach.transactions.push({
       type: "revenue",
-      desc: `Venda de ${p ? p.name : "jogador"} (mercado)`,
+      desc: `Venda de ${p.name} (mercado)`,
       amount: sellValue,
-      date: coach.currentDate
-        ? formatGameDateShort(coach.currentDate)
+      date: latestCoach.currentDate
+        ? formatGameDateShort(latestCoach.currentDate)
         : new Date().toLocaleDateString("pt-BR"),
     });
-    // Propostas pendentes por esse jogador deixam de valer
-    coach.proposals = (coach.proposals || []).filter((x) => x.playerId !== id);
-    await Storage.saveCoachInfo(coach);
+    latestCoach.proposals = (latestCoach.proposals || []).filter(
+      (x) => x.playerId !== id,
+    );
+    await Storage.saveCoachInfo(latestCoach);
     removePlayer(id);
     const { switchMainView } = await import("../ui/views.js");
     switchMainView("dashboard");
     renderApp();
-    showCustomModal(`Venda realizada! ${formatMoney(sellValue)} adicionados ao orçamento.`, "alert", "btn-primary");
+    showCustomModal(
+      `Venda realizada! ${formatMoney(sellValue)} adicionados ao orçamento.`,
+      "alert",
+      "btn-primary",
+    );
   }
 }
 
 export async function releasePlayer(id) {
-  const p = squad.find((x) => x.id === id);
+  const p = squad.filter(Boolean).find((x) => x.id === id);
+  if (!p) {
+    showCustomModal("Jogador não encontrado no elenco.", "alert", "btn-warning");
+    return;
+  }
+
+  const restriction = checkMinimumSquadRestriction(p);
+  if (restriction) {
+    showCustomModal(restriction, "alert", "btn-warning");
+    return;
+  }
+
+  const safeName = escapeHtml(p.name);
   const proceed = await showCustomModal(
-    `Deseja rescindir o contrato de <strong>${p ? p.name : "este jogador"}</strong>?<br><br><span style="color:var(--danger); font-weight:bold;">Atenção:</span> O clube não receberá nenhum valor por esta ação.`,
+    `Deseja rescindir o contrato de <strong>${safeName}</strong>?<br><br><span style="color:var(--danger); font-weight:bold;">Atenção:</span> O clube não receberá nenhum valor por esta ação.`,
     "confirm",
     "btn-danger",
   );
@@ -88,13 +130,17 @@ export async function releasePlayer(id) {
     const { switchMainView } = await import("../ui/views.js");
     switchMainView("dashboard");
     renderApp();
-    showCustomModal(`Contrato de <strong>${p ? p.name : "Atleta"}</strong> rescindido.`, "alert", "btn-secondary");
+    showCustomModal(
+      `Contrato de <strong>${safeName}</strong> rescindido.`,
+      "alert",
+      "btn-secondary",
+    );
   }
 }
 
-// Funções legadas mantidas para compatibilidade se necessário, mas simplificadas
-export function setEditMode() { }
-export function initEditorEvents() { }
+// Funções legadas mantidas para compatibilidade
+export function setEditMode() {}
+export function initEditorEvents() {}
 export function closeMenu() {
-  import("../ui/views.js").then(m => m.switchMainView("dashboard"));
+  import("../ui/views.js").then((m) => m.switchMainView("dashboard"));
 }

@@ -38,6 +38,8 @@ import {
   formatGameDateShort,
   getPlayerMarketValue,
   getTransferWindowMonthsLabel,
+  escapeHtml,
+  isGoalkeeper,
 } from "../core/appUtils.js";
 import { getFIFAEvent, getSeasonWeek } from "../core/fifaCalendar.js";
 
@@ -103,8 +105,8 @@ export async function render() {
     titulares.push(squad[i] || null);
   }
 
-  const reservas = squad.slice(11).filter((p) => p !== null);
-  const benchSortValue = document.getElementById("benchSortSelect").value;
+  const reservas = squad.slice(11).filter((p) => p !== null && p !== undefined);
+  const benchSortValue = document.getElementById("benchSortSelect")?.value || "rating";
 
   // 1. Limpa o campo e reconstroi com grid-cells (necessário para highlightZones)
   const pitch = document.getElementById("pitch");
@@ -183,7 +185,8 @@ export async function render() {
   const teamStats = renderPitchPlayers(titulares, format, squad);
 
   // 3. Atualiza UI de Estatísticas e Radar
-  updateTeamStatsUI(teamStats, titulares.length);
+  const activeTitularesCount = titulares.filter(Boolean).length;
+  updateTeamStatsUI(teamStats, activeTitularesCount);
 
   // 4. Renderiza Química
   renderTeamChemistry(titulares, format, formatName);
@@ -211,18 +214,25 @@ export async function render() {
 
 export function renderBench(reservas, benchSortValue) {
   const bench = document.getElementById("benchList");
+  if (!bench) return;
   bench.innerHTML = "";
 
-  let reservasDisplay = reservas;
+  let reservasDisplay = reservas.filter(Boolean);
   if (showOnlyFitPlayers) {
-    reservasDisplay = reservas.filter(
+    reservasDisplay = reservasDisplay.filter(
       (p) => p.matchStatus !== "red" && p.matchStatus !== "injury",
     );
   }
 
+  const getOvrVal = (p) => Number(p?.ovr ?? p?.rating) || 0;
+  const getPosIdx = (p) => {
+    const idx = ALL_POSITIONS.indexOf(p?.aptitude?.[0]);
+    return idx === -1 ? 99 : idx;
+  };
+
   reservasDisplay.sort((a, b) => {
     if (benchSortValue === "rating") {
-      return (b.rating ?? 0) - (a.rating ?? 0);
+      return getOvrVal(b) - getOvrVal(a);
     }
     if (benchSortValue === "aptos") {
       const aFit = a.matchStatus !== "red" && a.matchStatus !== "injury";
@@ -230,20 +240,17 @@ export function renderBench(reservas, benchSortValue) {
       if (aFit !== bFit) {
         return bFit - aFit;
       }
-      return (b.rating ?? 0) - (a.rating ?? 0);
+      return getOvrVal(b) - getOvrVal(a);
     }
-    return (
-      (ALL_POSITIONS.indexOf(a.aptitude?.[0]) ?? 99) -
-      (ALL_POSITIONS.indexOf(b.aptitude?.[0]) ?? 99)
-    );
+    return getPosIdx(a) - getPosIdx(b);
   });
 
   const benchFragment = document.createDocumentFragment();
   reservasDisplay.forEach((p) => {
     const res = document.createElement("div");
-    const isGK = p.aptitude && p.aptitude[0] === "GOL";
+    const isGK = isGoalkeeper(p);
     const pRating =
-      p.rating ?? calculateOVR(p.stats, p.form, isGK, p.aptitude?.[0]);
+      Number(p.ovr ?? p.rating) || calculateOVR(p.stats, p.form, isGK, p.aptitude?.[0]);
     const mStatusHtml = getMatchStatusHTML(p.matchStatus);
     const fitLevel = p.fitness !== undefined ? p.fitness : 100;
     const fitColor =
@@ -254,7 +261,7 @@ export function renderBench(reservas, benchSortValue) {
           : "var(--danger)";
     res.className = "reserve-item";
     res.dataset.id = p.id;
-    res.innerHTML = `<div style="display: flex; justify-content: space-between; width: 100%; align-items: center; position: relative;">${mStatusHtml}<span style="font-size: 0.65rem; background: #222; padding: 2px 4px; border-radius: 4px; border: 1px solid #444; font-weight: 800; margin-left: ${mStatusHtml ? "12px" : "0"};">${p.aptitude?.[0] || "??"}</span><div style="display: flex; align-items: center; gap: 4px;">${getFormHTML(p.form)} <span style="background: ${getRatingColor(pRating)}; color: #000; font-size: 0.7rem; font-weight: 900; padding: 2px 4px; border-radius: 4px;">${pRating.toFixed(1)}</span></div></div><svg class="player-silhouette" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg><div style="margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; width: 100%;"><strong>${p.name}</strong></div><div style="width: 90%; height: 5px; background: rgba(0,0,0,0.6); border: 1px solid rgba(0,0,0,0.8); border-radius: 2px; overflow: hidden; margin: 6px auto;"><div style="height: 100%; width: ${fitLevel}%; background: ${fitColor}; transition: width 0.3s ease;"></div></div><div style="font-size: 0.6rem; color: #888; margin-top: 2px;">Nº ${p.number} | ${p.age || "--"}A | <span style="color:var(--accent); font-weight:bold;">${formatMoney(getPlayerMarketValue(p))}</span></div>`;
+    res.innerHTML = `<div style="display: flex; justify-content: space-between; width: 100%; align-items: center; position: relative;">${mStatusHtml}<span style="font-size: 0.65rem; background: #222; padding: 2px 4px; border-radius: 4px; border: 1px solid #444; font-weight: 800; margin-left: ${mStatusHtml ? "12px" : "0"};">${escapeHtml(p.aptitude?.[0] || "??")}</span><div style="display: flex; align-items: center; gap: 4px;">${getFormHTML(p.form)} <span style="background: ${getRatingColor(pRating)}; color: #000; font-size: 0.7rem; font-weight: 900; padding: 2px 4px; border-radius: 4px;">${pRating.toFixed(1)}</span></div></div><svg class="player-silhouette" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg><div style="margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; width: 100%;"><strong>${escapeHtml(p.name)}</strong></div><div style="width: 90%; height: 5px; background: rgba(0,0,0,0.6); border: 1px solid rgba(0,0,0,0.8); border-radius: 2px; overflow: hidden; margin: 6px auto;"><div style="height: 100%; width: ${fitLevel}%; background: ${fitColor}; transition: width 0.3s ease;"></div></div><div style="font-size: 0.6rem; color: #888; margin-top: 2px;">Nº ${p.number || "--"} | ${p.age || "--"}A | <span style="color:var(--accent); font-weight:bold;">${formatMoney(getPlayerMarketValue(p))}</span></div>`;
     res.onclick = () => openMenu(p.id);
     benchFragment.appendChild(res);
   });
@@ -330,15 +337,15 @@ export function renderTeamStats() {
 
       let displayColor = valueColor;
       if (isRating && p[valueKey]) {
-        displayColor = getRatingColor(p[valueKey]);
+        displayColor = getRatingColor(p[valueKey] * 10);
       }
 
       const tr = document.createElement("tr");
       tr.innerHTML = `
                 <td style="font-weight: bold; color: ${i < 3 ? "var(--warning)" : "#aaa"}; width: 40px;">${i + 1}º</td>
                 <td style="text-align: left; font-weight: bold; color: #fff;">
-                    ${p.name}
-                    <span style="font-size: 0.65rem; color: #888; margin-left: 5px; font-weight: normal;">${p.aptitude?.[0] || "?"}</span>
+                    ${escapeHtml(p.name)}
+                    <span style="font-size: 0.65rem; color: #888; margin-left: 5px; font-weight: normal;">${escapeHtml(p.aptitude?.[0] || "?")}</span>
                 </td>
                 <td style="font-weight: 900; color: ${displayColor}; font-size: 1.1rem; width: 60px;">${val}</td>
             `;
@@ -352,20 +359,22 @@ export function renderTeamStats() {
     }
   };
 
-  const topScorers = [...squad].sort((a, b) => (b.goals || 0) - (a.goals || 0));
+  const validSquad = squad.filter(Boolean);
+
+  const topScorers = [...validSquad].sort((a, b) => (b.goals || 0) - (a.goals || 0));
   renderList(goalsBody, topScorers, "goals", "Gols", "var(--accent)");
 
-  const topAssists = [...squad].sort(
+  const topAssists = [...validSquad].sort(
     (a, b) => (b.assists || 0) - (a.assists || 0),
   );
   renderList(assistsBody, topAssists, "assists", "Assis.", "#00aaff");
 
-  const topMatches = [...squad].sort(
+  const topMatches = [...validSquad].sort(
     (a, b) => (b.matchesPlayed || 0) - (a.matchesPlayed || 0),
   );
   renderList(matchesBody, topMatches, "matchesPlayed", "Jogos", "#4caf50");
 
-  const topRating = [...squad]
+  const topRating = [...validSquad]
     .filter((p) => p.matchesPlayed > 0)
     .sort((a, b) => (b.avgRating || 0) - (a.avgRating || 0));
   renderList(
@@ -378,13 +387,13 @@ export function renderTeamStats() {
     true,
   );
 
-  const topCards = [...squad].sort(
+  const topCards = [...validSquad].sort(
     (a, b) => (b.yellowCards || 0) - (a.yellowCards || 0),
   );
   renderList(cardsBody, topCards, "yellowCards", "CA", "var(--danger)");
 
   if (tacklesBody) {
-    const topTackles = [...squad].sort(
+    const topTackles = [...validSquad].sort(
       (a, b) => (b.tackles || 0) - (a.tackles || 0),
     );
     renderList(tacklesBody, topTackles, "tackles", "Desar.", "#9c27b0");
@@ -419,14 +428,14 @@ export function renderPitchPlayers(titulares, format, squad) {
     const { t: topPos = 50, l: leftPos = 50 } = format[i];
     const currentZone = getEfootballPosition(topPos, leftPos);
     const fitClass = checkPositionFit(p, currentZone);
-    const isGK = p.aptitude && p.aptitude[0] === "GOL";
+    const isGK = isGoalkeeper(p);
     const pRating =
-      p.rating ?? calculateOVR(p.stats, p.form, isGK, currentZone);
+      Number(p.ovr ?? p.rating) || calculateOVR(p.stats, p.form, isGK, currentZone);
     let displayRating = pRating;
 
     if (fitClass === "fit-warning") {
       displayRating =
-        (p.aptitude && p.aptitude.includes("GOL")) || currentZone === "GOL"
+        isGoalkeeper(p) || currentZone === "GOL"
           ? 1.0
           : Math.max(1.0, pRating - 2.5);
     }
@@ -484,7 +493,7 @@ export function renderPitchPlayers(titulares, format, squad) {
         <svg viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
       </div>
       <div class="player-card-name-row">
-        <div class="player-card-name">${p.name}</div>
+        <div class="player-card-name">${escapeHtml(p.name)}</div>
         <div class="player-card-status-icons">
           ${getMatchStatusHTML(p.matchStatus)}
           ${p.captain ? '<div class="captain-armband-mini">C</div>' : ""}
@@ -522,7 +531,7 @@ export function renderPitchPlayers(titulares, format, squad) {
       } else {
         const reserveId = e.dataTransfer.getData("reserveId");
         if (reserveId) {
-          const resPlayer = squad.find((x) => x.id === parseInt(reserveId, 10));
+          const resPlayer = squad.find((x) => x && x.id === parseInt(reserveId, 10));
           if (
             resPlayer &&
             (resPlayer.matchStatus === "red" ||
@@ -629,7 +638,7 @@ export function renderTeamChemistry(titulares, format, formatName) {
   const outfieldPlayers = [];
 
   titulares.forEach((p, i) => {
-    if (!format[i]) return;
+    if (!p || !format || !format[i]) return;
     if (format[i].l > 14)
       outfieldPlayers.push({
         player: p,
@@ -846,7 +855,8 @@ export async function getNewsList(info, includeArchived = false) {
   }
 
   // 3. Desempenho de Jogador
-  const sortedByRating = [...squad]
+  const validSquad = squad.filter(Boolean);
+  const sortedByRating = [...validSquad]
     .filter((p) => p.ratingHistory && p.ratingHistory.length > 0)
     .sort((a, b) => {
       const avgA =
@@ -858,6 +868,7 @@ export async function getNewsList(info, includeArchived = false) {
 
   if (sortedByRating.length > 0) {
     const p = sortedByRating[0];
+    const safeName = escapeHtml(p.name);
     const notes = p.ratingHistory
       .map(
         (r) =>
@@ -869,16 +880,16 @@ export async function getNewsList(info, includeArchived = false) {
       type: "info",
       icon: "trending-up",
       color: "var(--accent)",
-      title: `Destaque: ${p.name}`,
+      title: `Destaque: ${safeName}`,
       desc: `Melhor média recente: ${(p.ratingHistory.reduce((s, v) => s + v, 0) / p.ratingHistory.length).toFixed(1)} — notas: ${p.ratingHistory.join(" | ")}`,
-      longDesc: `Temos um relatório sobre o desempenho recente de <strong>${p.name}</strong>.<br><br>Nas últimas partidas, o atleta manteve uma regularidade impressionante. Confira as notas das últimas atuações:<br><br>${notes}<br><br>Este nível de consistência é fundamental para a estabilidade tática da equipe.`,
+      longDesc: `Temos um relatório sobre o desempenho recente de <strong>${safeName}</strong>.<br><br>Nas últimas partidas, o atleta manteve uma regularidade impressionante. Confira as notas das últimas atuações:<br><br>${notes}<br><br>Este nível de consistência é fundamental para a estabilidade tática da equipe.`,
       actionLabel: "VER ELENCO",
       actionView: "table",
     });
   }
 
   // 4. Alerta de Desgaste
-  const lowFitness = squad.filter(
+  const lowFitness = validSquad.filter(
     (p) => p.fitness < 60 && p.matchStatus === "normal",
   );
   if (lowFitness.length > 0) {
@@ -891,24 +902,28 @@ export async function getNewsList(info, includeArchived = false) {
       icon: "alert-triangle",
       color: "#ff4444",
       title: "Alerta de Desgaste Físico",
-      desc: `${lowFitness[0].name}${lowFitness.length > 1 ? ` e mais ${lowFitness.length - 1}` : ""} com energia crítica.`,
-      longDesc: `O departamento médico emitiu um alerta sobre a condição física dos seguintes atletas:<br><br><strong>${lowFitness.map((p) => `${p.name} (${Math.floor(p.fitness)}%)`).join("<br>")}</strong><br><br>Esses jogadores apresentam níveis críticos de fadiga e correm risco de lesão caso sejam escalados sem o devido descanso. Sugerimos um rodízio no elenco ou carga reduzida nos treinos.`,
+      desc: `${escapeHtml(lowFitness[0].name)}${lowFitness.length > 1 ? ` e mais ${lowFitness.length - 1}` : ""} com energia crítica.`,
+      longDesc: `O departamento médico emitiu um alerta sobre a condição física dos seguintes atletas:<br><br><strong>${lowFitness.map((p) => `${escapeHtml(p.name)} (${Math.floor(p.fitness)}%)`).join("<br>")}</strong><br><br>Esses jogadores apresentam níveis críticos de fadiga e correm risco de lesão caso sejam escalados sem o devido descanso. Sugerimos um rodízio no elenco ou carga reduzida nos treinos.`,
       actionLabel: "GERENCIAR ELENCO",
       actionView: "table",
     });
   }
 
-  // 5. Jogador em Destaque TÃ©cnico
-  const star = [...squad].sort((a, b) => (b.rating || 0) - (a.rating || 0))[0];
-  if (star && (star.rating || 0) > 85) {
+  // 5. Jogador em Destaque Técnico
+  const star = [...validSquad].sort(
+    (a, b) => (b.ovr ?? b.rating ?? 0) - (a.ovr ?? a.rating ?? 0),
+  )[0];
+  const starOvr = star ? Number(star.ovr ?? star.rating) || 0 : 0;
+  if (star && starOvr > 85) {
+    const safeStarName = escapeHtml(star.name);
     news.push({
       id: `star-${star.id}`,
       type: "info",
       icon: "star",
       color: "#f9c200",
-      title: `${star.name} em Destaque`,
-      desc: `${star.name} está em excelente forma técnica (OVR ${Math.round(star.rating || star.ovr)}).`,
-      longDesc: `Temos o prazer de informar que <strong>${star.name}</strong> tem se destacado nos treinamentos desta semana de forma excepcional.<br><br>Com overall de <strong>${Math.round(star.rating || star.ovr)}</strong>, o atleta é atualmente o melhor classificado do seu elenco. A dedicação e o desempenho técnico do jogador têm elevado o nível de competitividade do grupo e servindo de inspiração para os mais jovens.`,
+      title: `${safeStarName} em Destaque`,
+      desc: `${safeStarName} está em excelente forma técnica (OVR ${Math.round(starOvr)}).`,
+      longDesc: `Temos o prazer de informar que <strong>${safeStarName}</strong> tem se destacado nos treinamentos desta semana de forma excepcional.<br><br>Com overall de <strong>${Math.round(starOvr)}</strong>, o atleta é atualmente o melhor classificado do seu elenco. A dedicação e o desempenho técnico do jogador têm elevado o nível de competitividade do grupo e servindo de inspiração para os mais jovens.`,
       actionLabel: "GERENCIAR ELENCO",
       actionView: "table",
     });
@@ -974,7 +989,7 @@ async function renderNewsFeed(info) {
     msg.onmouseout = () => (msg.style.background = "#181818");
 
     msg.innerHTML = `
-      <div style="background: ${item.color}22; padding: 8px; border-radius: 8px;">
+      <div style="background: color-mix(in srgb, ${item.color} 15%, transparent); padding: 8px; border-radius: 8px;">
         <i data-lucide="${item.icon}" style="width: 1.2rem; height: 1.2rem; color: ${item.color};"></i>
       </div>
       <div style="flex: 1;">
@@ -1104,11 +1119,11 @@ export async function renderInbox(selectedId = null, showArchived = false) {
     <div style="padding: 30px; display: flex; flex-direction: column; height: 100%;">
       <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; border-bottom: 1px solid #222; padding-bottom: 15px;">
         <div style="display: flex; gap: 15px; align-items: center;">
-          <div style="background: ${selectedItem.color}22; padding: 12px; border-radius: 12px;">
+          <div style="background: color-mix(in srgb, ${selectedItem.color} 15%, transparent); padding: 12px; border-radius: 12px;">
             <i data-lucide="${selectedItem.icon}" style="width: 1.8rem; height: 1.8rem; color: ${selectedItem.color};"></i>
           </div>
           <div>
-            <h2 style="color: #fff; margin: 0 0 5px 0; font-size: 1.4rem; font-weight: 800;">${selectedItem.title}</h2>
+            <h2 style="color: #fff; margin: 0 0 5px 0; font-size: 1.4rem; font-weight: 800;">${fixEncoding(selectedItem.title)}</h2>
             <div style="color: #555; font-size: 0.73rem;">
               <span style="color: #888;">${selectedItem.savedDate || (selectedItem.timestamp ? new Date(selectedItem.timestamp).toLocaleDateString("pt-BR") : "Hoje")}</span>
               <span style="margin: 0 8px;">·</span>
@@ -1484,12 +1499,12 @@ export async function renderProposals(
 
     item.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center;">
-        <span style="font-size: 0.65rem; color: var(--accent); font-weight: 800; text-transform: uppercase;">PROPOSTA: ${prop.type}</span>
+        <span style="font-size: 0.65rem; color: var(--accent); font-weight: 800; text-transform: uppercase;">PROPOSTA: ${escapeHtml(prop.type)}</span>
         <span style="font-size: 0.6rem; color: #666;">${formatGameDate(prop.date)}</span>
       </div>
       <div>
-        <div style="font-weight: bold; color: #fff; font-size: 1rem;">${prop.playerName}</div>
-        <div style="font-size: 0.8rem; color: #888;">Interesse de: <b style="color: #fff;">${prop.from}</b></div>
+        <div style="font-weight: bold; color: #fff; font-size: 1rem;">${escapeHtml(prop.playerName)}</div>
+        <div style="font-size: 0.8rem; color: #888;">Interesse de: <b style="color: #fff;">${escapeHtml(prop.from)}</b></div>
       </div>
       <div style="font-size: 1.1rem; font-weight: 900; color: var(--accent); margin: 5px 0;">${formatMoney(prop.value)}</div>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
@@ -1545,13 +1560,17 @@ export async function renderPlayerDetail(playerId) {
   const container = document.getElementById("playerDetailView");
   if (!container) return;
 
-  const p = squad.find((x) => x.id === playerId);
+  const p = squad.find((x) => x && x.id === playerId);
   if (!p) return;
 
-  const isGK = p.aptitude && p.aptitude[0] === "GOL";
-  const pRating = p.ovr || p.rating || 5.0;
+  const isGK = isGoalkeeper(p);
+  const pRating = Number(p.ovr ?? p.rating) || 75;
   const rColor = getRatingColor(pRating);
   const mainPos = p.aptitude?.[0] || "CA";
+  const styleText =
+    Array.isArray(p.playstyles) && p.playstyles.length > 0
+      ? p.playstyles.join(", ")
+      : p.playstyle || "N/A";
 
   container.innerHTML = `
     <div style="height: 100%; display: flex; flex-direction: column; background: #080808; border-radius: 15px; overflow: hidden; border: 1px solid var(--border);">
@@ -1559,14 +1578,14 @@ export async function renderPlayerDetail(playerId) {
       <!-- Top Bar: Nome e Botão Voltar -->
       <div style="padding: 25px 40px; background: linear-gradient(90deg, #111 0%, #080808 100%); display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #222;">
         <div style="display: flex; align-items: center; gap: 20px; min-width: 0; flex: 1;">
-          <div style="background: ${rColor}; color: #000; width: 60px; height: 60px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.8rem; font-weight: 900; box-shadow: 0 0 20px ${rColor}44; flex-shrink: 0;">
+          <div style="background: ${rColor}; color: #000; width: 60px; height: 60px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.8rem; font-weight: 900; box-shadow: 0 0 20px color-mix(in srgb, ${rColor} 28%, transparent); flex-shrink: 0;">
             ${pRating.toFixed(1)}
           </div>
           <div style="overflow: hidden; min-width: 0;">
-            <h1 style="margin: 0; color: #fff; font-size: 2rem; font-weight: 900; letter-spacing: -1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${p.name.toUpperCase()}</h1>
+            <h1 style="margin: 0; color: #fff; font-size: 2rem; font-weight: 900; letter-spacing: -1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(p.name.toUpperCase())}</h1>
             <div style="display: flex; align-items: center; gap: 10px; margin-top: 5px;">
-              <span style="background: #222; color: var(--accent); padding: 4px 10px; border-radius: 4px; font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">${mainPos}</span>
-              <span style="color: #666; font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${p.nationality || "BR"} | ${p.age || 25} Anos | Camisa ${p.number || 99}</span>
+              <span style="background: #222; color: var(--accent); padding: 4px 10px; border-radius: 4px; font-weight: 800; font-size: 0.8rem; flex-shrink: 0;">${escapeHtml(mainPos)}</span>
+              <span style="color: #666; font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(p.nationality || "BR")} | ${p.age || 25} Anos | Camisa ${p.number || 99}</span>
             </div>
           </div>
         </div>
@@ -1638,7 +1657,7 @@ export async function renderPlayerDetail(playerId) {
               <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
                 <div>
                   <label style="color: #444; font-size: 0.6rem; text-transform: uppercase;">Estilo</label>
-                  <div style="color: var(--warning); font-size: 0.85rem; font-weight: bold; margin-top: 2px;">${p.playstyle || "N/A"}</div>
+                  <div style="color: var(--warning); font-size: 0.85rem; font-weight: bold; margin-top: 2px;">${escapeHtml(styleText)}</div>
                 </div>
                 <div>
                   <label style="color: #444; font-size: 0.6rem; text-transform: uppercase;">Salário</label>
@@ -1648,13 +1667,13 @@ export async function renderPlayerDetail(playerId) {
               <div>
                 <label style="color: #444; font-size: 0.6rem; text-transform: uppercase; display: block; margin-bottom: 8px;">Condição Física (${Math.floor(p.fitness || 100)}%)</label>
                 <div style="width: 100%; height: 6px; background: #222; border-radius: 4px; overflow: hidden;">
-                  <div style="width: ${p.fitness || 100}%; height: 100%; background: var(--accent); box-shadow: 0 0 10px var(--accent)aa;"></div>
+                  <div style="width: ${p.fitness || 100}%; height: 100%; background: var(--accent); box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 65%, transparent);"></div>
                 </div>
               </div>
             </div>
           </div>
-        <!-- Coluna 3: Ações e Opções de Mercado -->
-        <div style="display: flex; flex-direction: column; gap: 20px;">
+
+          <!-- Ações e Opções de Mercado -->
           <div style="background: #111; border: 1px solid #222; border-radius: 15px; padding: 25px;">
             <h4 style="color: #888; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 2px; margin-bottom: 20px;">Gestão</h4>
             
@@ -1721,7 +1740,7 @@ export async function renderPlayerDetail(playerId) {
           <span style="font-size: 0.85rem; color: #fff; font-weight: 900;">${val}</span>
         </div>
         <div style="width: 100%; height: 8px; background: #1a1a1a; border-radius: 4px; overflow: hidden; border: 1px solid rgba(255,255,255,0.03);">
-          <div style="width: ${val}%; height: 100%; background: ${barColor}; border-radius: 4px; box-shadow: 0 0 12px ${barColor}66;"></div>
+          <div style="width: ${val}%; height: 100%; background: ${barColor}; border-radius: 4px; box-shadow: 0 0 12px color-mix(in srgb, ${barColor} 40%, transparent);"></div>
         </div>
       </div>
     `;
@@ -2126,6 +2145,8 @@ export async function renderTraining() {
     runBtn.style.cursor = trainingUsed ? "not-allowed" : "pointer";
   }
 
+  const validSquad = squad.filter(Boolean);
+
   // Renderizar Slots
   for (let i = 0; i < 3; i++) {
     const slotEl = document.getElementById(`tSlot${i + 1}`);
@@ -2133,21 +2154,21 @@ export async function renderTraining() {
 
     const slot = trainingSlots[i];
     const player = slot.playerId
-      ? squad.find((p) => p.id === parseInt(slot.playerId, 10))
+      ? validSquad.find((p) => p.id === parseInt(slot.playerId, 10))
       : null;
 
     if (!player) {
-      // Slot Vazio
+      // Slot Vazio (sempre ordena cópia, nunca muta o squad global)
       let selectOptions = `<option value="">-- Selecionar Jogador --</option>`;
-      squad
+      [...validSquad]
         .sort((a, b) => a.name.localeCompare(b.name))
         .forEach((p) => {
-          // Verifica se já está selecionado em outro slot
           const isSelectedElsewhere = trainingSlots.some(
             (s, idx) => idx !== i && s.playerId === p.id.toString(),
           );
           if (!isSelectedElsewhere) {
-            selectOptions += `<option value="${p.id}">${p.name} (${p.aptitude?.[0] || "?"} - OVR ${Math.round(p.rating || p.ovr)})</option>`;
+            const pOvr = Math.round(p.ovr ?? p.rating ?? 75);
+            selectOptions += `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.aptitude?.[0] || "?")} - OVR ${pOvr})</option>`;
           }
         });
 
@@ -2163,7 +2184,7 @@ export async function renderTraining() {
       `;
     } else {
       // Slot Preenchido
-      const isGK = player.aptitude && player.aptitude[0] === "GOL";
+      const isGK = isGoalkeeper(player);
       const potential = getEvolutionPotential(player.age);
       const potentialColor =
         potential === "Jovem Promessa"
@@ -2174,19 +2195,20 @@ export async function renderTraining() {
               ? "#00aaff"
               : "#888";
 
-      const maxMatches = Math.max(...squad.map((p) => p.matchesPlayed || 0), 1);
+      const maxMatches = Math.max(...validSquad.map((p) => p.matchesPlayed || 0), 1);
       const rhythm = Math.round(
         ((player.matchesPlayed || 0) / maxMatches) * 100,
       );
+      const playerOvr = Math.round(player.ovr ?? player.rating ?? 75);
 
       slotEl.innerHTML = `
-        <button data-slot="${i}" class="slot-remove-btn" style="position: absolute; top: 12px; right: 15px; background: transparent; border: none; color: #ff4444; font-size: 1.3rem; cursor: pointer; font-weight: bold; opacity: 0.7; transition: opacity 0.2s;" onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=0.7" ${trainingUsed ? "disabled style='display:none;'" : ""}>&times;</button>
+        <button data-slot="${i}" class="slot-remove-btn" style="display: ${trainingUsed ? "none" : "block"}; position: absolute; top: 12px; right: 15px; background: transparent; border: none; color: #ff4444; font-size: 1.3rem; cursor: pointer; font-weight: bold; opacity: 0.7; transition: opacity 0.2s;" onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=0.7" ${trainingUsed ? "disabled" : ""}>&times;</button>
         <div style="font-weight: 800; color: var(--accent); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px;">Slot 0${i + 1}</div>
         
         <div style="text-align: center; display: flex; flex-direction: column; gap: 4px; margin: 10px 0;">
-          <strong style="color: #fff; font-size: 1.15rem; word-break: break-word;">${player.name}</strong>
+          <strong style="color: #fff; font-size: 1.15rem; word-break: break-word;">${escapeHtml(player.name)}</strong>
           <span style="font-size: 0.75rem; color: #aaa; font-weight: bold; text-transform: uppercase;">
-            ${player.aptitude?.[0] || "?"} • OVR ${Math.round(player.rating || player.ovr)} • ${player.age} anos
+            ${escapeHtml(player.aptitude?.[0] || "?")} • OVR ${playerOvr} • ${player.age} anos
           </span>
         </div>
 
@@ -2201,18 +2223,18 @@ export async function renderTraining() {
           </div>
           <div style="display: flex; justify-content: space-between; font-size: 0.75rem;">
             <span style="color: #666;">Nota Média:</span>
-            <strong style="color: ${getRatingColor(player.avgRating || 6.0)};">${(player.avgRating || 6.0).toFixed(1)}</strong>
+            <strong style="color: ${getRatingColor((player.avgRating || 6.0) * 10)};">${(player.avgRating || 6.0).toFixed(1)}</strong>
           </div>
         </div>
 
         <div style="display: flex; flex-direction: column; gap: 5px; text-align: left;">
           <label style="font-size: 0.7rem; color: #555; font-weight: 800; text-transform: uppercase;">Foco do Treinamento</label>
           <select data-slot="${i}" class="slot-focus-select" style="width: 100%; padding: 8px 10px; background: #1a1a1a; border: 1px solid #333; color: #fff; border-radius: 8px; font-size: 0.85rem; outline: none; cursor: pointer;" ${trainingUsed ? "disabled" : ""}>
-            <option value="Fisico" ${slot.focus === "Fisico" ? "selected" : ""}>🏃‍♂️ Físico (Sta, Fis, Vel)</option>
+            <option value="Fisico" ${slot.focus === "Fisico" ? "selected" : ""}>🏃‍♂️ Físico (Sta, ${isGK ? "Vel, Alc" : "Fis, Vel"})</option>
             ${
               isGK
                 ? `
-              <option value="Goleiro" ${slot.focus === "Goleiro" ? "selected" : ""}>🧤 Goleiro (Ref, Pos, Alc)</option>
+              <option value="Goleiro" ${slot.focus === "Goleiro" ? "selected" : ""}>🧤 Goleiro (Ref, Pos, Alc, Seg, Esp)</option>
             `
                 : `
               <option value="Ataque" ${slot.focus === "Ataque" ? "selected" : ""}>⚡ Ataque (Vel, Fin, Dri)</option>
@@ -2231,12 +2253,12 @@ export async function renderTraining() {
   if (tbody) {
     tbody.innerHTML = "";
 
-    // Ordena do maior OVR para o menor
-    const sortedSquad = [...squad].sort((a, b) => b.rating - a.rating);
-    const maxMatches = Math.max(...squad.map((p) => p.matchesPlayed || 0), 1);
+    const sortedSquad = [...validSquad].sort(
+      (a, b) => (b.ovr ?? b.rating ?? 0) - (a.ovr ?? a.rating ?? 0),
+    );
+    const maxMatches = Math.max(...validSquad.map((p) => p.matchesPlayed || 0), 1);
 
     sortedSquad.forEach((player) => {
-      const isGK = player.aptitude && player.aptitude[0] === "GOL";
       const potential = getEvolutionPotential(player.age);
       const potentialColor =
         potential === "Jovem Promessa"
@@ -2251,6 +2273,7 @@ export async function renderTraining() {
         ((player.matchesPlayed || 0) / maxMatches) * 100,
       );
       const avg = player.avgRating || 6.0;
+      const pOvr = Number(player.ovr ?? player.rating) || 75;
 
       const slotIndex = trainingSlots.findIndex(
         (s) => s.playerId === player.id.toString(),
@@ -2284,12 +2307,12 @@ export async function renderTraining() {
       tr.onmouseout = () => (tr.style.background = "transparent");
 
       tr.innerHTML = `
-        <td style="text-align: left; padding: 12px; font-weight: bold; color: #fff;">${player.name}</td>
-        <td><span style="font-weight: 800; color: #aaa;">${player.aptitude?.[0] || "?"}</span></td>
+        <td style="text-align: left; padding: 12px; font-weight: bold; color: #fff;">${escapeHtml(player.name)}</td>
+        <td><span style="font-weight: 800; color: #aaa;">${escapeHtml(player.aptitude?.[0] || "?")}</span></td>
         <td>${player.age} anos</td>
-        <td><strong style="color: ${getRatingColor(player.rating || player.ovr)}; font-size: 1rem;">${Math.round(player.rating || player.ovr)}</strong></td>
+        <td><strong style="color: ${getRatingColor(pOvr)}; font-size: 1rem;">${Math.round(pOvr)}</strong></td>
         <td>${player.matchesPlayed || 0} jogos <span style="font-size: 0.7rem; color: #666; margin-left: 4px;">(${rhythm}%)</span></td>
-        <td><strong style="color: ${getRatingColor(avg)};">${avg.toFixed(1)}</strong></td>
+        <td><strong style="color: ${getRatingColor(avg * 10)};">${avg.toFixed(1)}</strong></td>
         <td><span style="color: ${potentialColor}; font-weight: bold; font-size: 0.75rem;">${potential.toUpperCase()}</span></td>
         <td>${actionBtn}</td>
       `;
@@ -2410,9 +2433,9 @@ export async function renderTraining() {
             reportHtml += `
               <div style="background: #111; border: 1px solid var(--border); border-radius: 12px; padding: 15px;">
                 <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #222; padding-bottom: 8px; margin-bottom: 10px;">
-                  <strong style="color: #fff; font-size: 0.95rem;">${log.playerName}</strong>
-                  <span style="background: var(--accent)18; border: 1px solid var(--accent)33; color: var(--accent); padding: 2px 8px; border-radius: 8px; font-size: 0.7rem; font-weight: 900;">
-                    OVR ${Math.round(p.rating || p.ovr)}
+                  <strong style="color: #fff; font-size: 0.95rem;">${escapeHtml(log.playerName)}</strong>
+                  <span style="background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent); color: var(--accent); padding: 2px 8px; border-radius: 8px; font-size: 0.7rem; font-weight: 900;">
+                    OVR ${Math.round(p?.ovr ?? p?.rating ?? 75)}
                   </span>
                 </div>
                 <div style="display: flex; flex-direction: column; gap: 6px;">
@@ -2475,7 +2498,7 @@ export async function renderFinances() {
   };
 
   const statCard = (label, value, color, icon) => `
-    <div style="background:#111; border:1px solid ${color}33; border-radius:14px; padding:22px 25px; display:flex; flex-direction:column; gap:8px; position:relative; overflow:hidden;">
+    <div style="background:#111; border:1px solid color-mix(in srgb, ${color} 22%, transparent); border-radius:14px; padding:22px 25px; display:flex; flex-direction:column; gap:8px; position:relative; overflow:hidden;">
       <div style="position:absolute; top:15px; right:18px; opacity:0.1; color:${color};"><i data-lucide="${icon}" style="width: 3.5rem; height: 3.5rem;"></i></div>
       <div style="font-size:0.75rem; color:#777; text-transform:uppercase; letter-spacing:1.5px; font-weight:800;">${label}</div>
       <div style="font-size:2rem; font-weight:900; color:${color}; letter-spacing:-0.5px;">${value}</div>
@@ -2491,8 +2514,8 @@ export async function renderFinances() {
         <div style="display:flex; align-items:center; gap:14px;">
           <div style="width:10px; height:10px; border-radius:50%; background:${color}; flex-shrink:0;"></div>
           <div>
-            <div style="font-size:0.95rem; font-weight:700; color:#fff; letter-spacing:0.3px;">${t.desc || "Transação"}</div>
-            <div style="font-size:0.75rem; color:#666; margin-top:4px; font-weight:500;">${t.date || ""}</div>
+            <div style="font-size:0.95rem; font-weight:700; color:#fff; letter-spacing:0.3px;">${escapeHtml(t.desc || "Transação")}</div>
+            <div style="font-size:0.75rem; color:#666; margin-top:4px; font-weight:500;">${escapeHtml(t.date || "")}</div>
           </div>
         </div>
         <div style="font-size:1.1rem; font-weight:900; color:${color}; letter-spacing:0.5px;">${sign}${formatVal(t.amount || 0)}</div>

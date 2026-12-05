@@ -21,23 +21,37 @@ const del = async (...args) => {
     console.warn("Storage del falhou:", e);
   }
 };
+const clear = async (...args) => {
+  try {
+    if (idb.clear) await idb.clear(...args);
+  } catch (e) {
+    console.warn("Storage clear falhou:", e);
+  }
+};
 
 let _activeSlot = null;
 let _teamsListCache = null;
+let _badgeWriteQueue = Promise.resolve();
+let _inboxWriteQueue = Promise.resolve();
 
 export const Storage = {
   async getTeamsList() {
-    if (_teamsListCache) return _teamsListCache;
+    if (_teamsListCache) return [..._teamsListCache];
     try {
       const res = await fetch("data/teamsList.json", { cache: "no-store" });
       if (res.ok) {
         _teamsListCache = await res.json();
-        return _teamsListCache;
+        return [..._teamsListCache];
       }
     } catch (e) {
       console.error("Falha ao carregar lista de times:", e);
     }
     return [];
+  },
+
+  async clearAll() {
+    await clear();
+    _activeSlot = "default";
   },
 
   async getActiveSlot() {
@@ -91,13 +105,15 @@ export const Storage = {
       "leagueData",
       "seasonHistory",
       "coachInfo",
+      "inboxMessages",
     ];
     for (const key of keys) {
       const fullKey = id === "default" ? key : `${id}_${key}`;
       await del(fullKey);
     }
 
-    if (_activeSlot === id) {
+    const active = await this.getActiveSlot();
+    if (active === id) {
       _activeSlot = "default";
       await set("activeSaveSlot", "default");
     }
@@ -137,7 +153,7 @@ export const Storage = {
   },
 
   async getCurrentTeamFile() {
-    return await get(await this.k("currentTeamFile"));
+    return (await get(await this.k("currentTeamFile"))) || null;
   },
   async setCurrentTeamFile(file) {
     await set(await this.k("currentTeamFile"), file);
@@ -147,7 +163,7 @@ export const Storage = {
   },
 
   async getCurrentFormation() {
-    return await get(await this.k("currentFormation"));
+    return (await get(await this.k("currentFormation"))) || null;
   },
   async setCurrentFormation(formation) {
     await set(await this.k("currentFormation"), formation);
@@ -191,15 +207,19 @@ export const Storage = {
     await set(await this.k("inboxMessages"), messages);
   },
   async appendInboxMessage(msg) {
-    const inbox = await this.getInbox();
-    // Evita duplicatas pelo mesmo id no mesmo dia
-    const today = new Date().toISOString().split("T")[0];
-    const alreadyExists = inbox.some(m => m.id === msg.id && m.savedDate === today);
-    if (alreadyExists) return;
-    inbox.push({ ...msg, savedDate: today, timestamp: Date.now(), archived: false });
-    // Mantém no máximo 100 mensagens
-    if (inbox.length > 100) inbox.splice(0, inbox.length - 100);
-    await this.saveInbox(inbox);
+    const run = async () => {
+      const inbox = await this.getInbox();
+      // Evita duplicatas pelo mesmo id no mesmo dia
+      const today = new Date().toISOString().split("T")[0];
+      const alreadyExists = inbox.some(m => m.id === msg.id && m.savedDate === today);
+      if (alreadyExists) return;
+      inbox.push({ ...msg, savedDate: today, timestamp: Date.now(), archived: false });
+      // Mantém no máximo 100 mensagens
+      if (inbox.length > 100) inbox.splice(0, inbox.length - 100);
+      await this.saveInbox(inbox);
+    };
+    _inboxWriteQueue = _inboxWriteQueue.then(run, run);
+    return _inboxWriteQueue;
   },
 
   // --- CACHE DE ESCUDOS (BADGES) ---
@@ -209,15 +229,19 @@ export const Storage = {
   },
 
   async saveBadgeToCache(name, url) {
-    const cache = (await get("fut_badge_cache")) || {};
-    cache[name] = url;
-    
-    // Limpeza básica se o cache ficar muito grande (>1000 itens)
-    const keys = Object.keys(cache);
-    if (keys.length > 1000) {
-      delete cache[keys[0]];
-    }
-    
-    await set("fut_badge_cache", cache);
+    const run = async () => {
+      const cache = (await get("fut_badge_cache")) || {};
+      cache[name] = url;
+
+      // Limpeza básica se o cache ficar muito grande (>1000 itens)
+      const keys = Object.keys(cache);
+      if (keys.length > 1000) {
+        delete cache[keys[0]];
+      }
+
+      await set("fut_badge_cache", cache);
+    };
+    _badgeWriteQueue = _badgeWriteQueue.then(run, run);
+    return _badgeWriteQueue;
   },
 };

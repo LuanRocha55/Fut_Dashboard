@@ -4,6 +4,7 @@ import { getRatingColor } from "../ui/uiGraphics.js";
 import { renderApp, switchMainView } from "../ui/uiMain.js";
 import { simulateCurrentRound } from "../league/leagueMain.js";
 import { renderLeagueData } from "../league/leagueRenderer.js";
+import { escapeHtml, isGoalkeeper } from "../core/appUtils.js";
 
 export const handleMatchPostGame = async ({
   homeScore,
@@ -37,10 +38,10 @@ export const handleMatchPostGame = async ({
   squad,
   applyMatchResults,
   registerMatchResult,
+  liveRatings = null,
+  penaltiesResult = null,
 }) => {
-  let homePlayerRatings = {};
-  // Nas variáveis abaixo "home" = time do usuário e "away" = adversário,
-  // independentemente do mando de campo.
+  const homePlayerRatings = {};
   const userTeamName = matchInfo.home || "Seu Time";
   const isUserHome = isLeagueMatch
     ? isHomeInLeague
@@ -49,75 +50,91 @@ export const handleMatchPostGame = async ({
       : isContinentalMatch
         ? isHomeInContinental
         : true;
-  let compType = "league";
+
+  let compType = "friendly";
   if (isCupMatch) compType = "cup";
-  if (isContinentalMatch) compType = "continental";
+  else if (isContinentalMatch) compType = "continental";
+  else if (isLeagueMatch) compType = "league";
+
   const isWin = homeScore > awayScore;
   const isDraw = homeScore === awayScore;
 
-  let homePenScore = window.simPenalties ? window.simPenalties.home : null;
-  let awayPenScore = window.simPenalties ? window.simPenalties.away : null;
+  const fallbackPen = window.simPenalties || null;
   window.simPenalties = null;
+  const finalPenalties = penaltiesResult || fallbackPen;
+  const homePenScore = finalPenalties ? finalPenalties.home : null;
+  const awayPenScore = finalPenalties ? finalPenalties.away : null;
 
   let bestPlayer = { name: "Nenhum", rating: 0 };
-  let playersReport = [];
+  const playersReport = [];
 
+  const validSquad = (squad || []).filter(Boolean);
   homePlayedIds.forEach((id) => {
-    let p = squad.find((x) => x.id === id);
-    if (p) {
-      let r = 60; // Nota Base (6.0)
-      if (isWin) r += 5;
-      if (!isWin && !isDraw) r -= 5;
+    const p = validSquad.find((x) => x.id === id);
+    if (!p) return;
 
-      let goals = homeScorersIds.filter((gId) => gId === id).length;
-      r += goals * 15;
+    let r;
+    if (liveRatings && Number.isFinite(liveRatings[id])) {
+      r = liveRatings[id] * 10;
+      if (isWin) r += 3;
+      else if (!isDraw) r -= 3;
 
-      let card = homeCards.find((c) => c.id === id);
-      if (card) {
-        if (card.type === "yellow") r -= 5;
-        if (card.type === "red") r -= 15;
+      const isDefOrGK =
+        isGoalkeeper(p) ||
+        (p.aptitude && ["ZE", "ZD", "LE", "LD", "VOL"].includes(p.aptitude[0]));
+      if (isDefOrGK) {
+        if (awayScore === 0) r += 6;
+        else r -= Math.min(8, awayScore * 2);
       }
+    } else {
+      r = 60;
+      if (isWin) r += 5;
+      else if (!isDraw) r -= 5;
 
-      const isDef =
-        p.aptitude &&
-        ["GL", "ZE", "ZD", "LE", "LD", "VOL"].includes(p.aptitude[0]);
-      if (isDef) {
+      const goals = (homeScorersIds || []).filter((gId) => gId === id).length;
+      const assists = (homeAssistsIds || []).filter((aId) => aId === id).length;
+      const tackles = (homeTacklesIds || []).filter((tId) => tId === id).length;
+      r += goals * 15 + assists * 8 + Math.min(10, tackles * 2);
+
+      const hasRed = (homeCards || []).some((c) => c.id === id && c.type === "red");
+      const hasYellow = (homeCards || []).some((c) => c.id === id && c.type === "yellow");
+      if (hasRed) r -= 15;
+      else if (hasYellow) r -= 5;
+
+      const isDefOrGK =
+        isGoalkeeper(p) ||
+        (p.aptitude && ["ZE", "ZD", "LE", "LD", "VOL"].includes(p.aptitude[0]));
+      if (isDefOrGK) {
         if (awayScore === 0) r += 10;
         else r -= awayScore * 3;
       }
 
-      r += Math.random() * 15 - 7.5; // Fator de aleatoriedade
-      const finalRating = Math.max(30, Math.min(100, Math.round(r)));
-      // applyMatchResults espera nota de 0 a 10 (antes recebia 30-100)
-      homePlayerRatings[id] = finalRating / 10;
+      r += Math.random() * 15 - 7.5;
+    }
 
-      playersReport.push({ name: p.name, rating: finalRating });
-      if (finalRating > bestPlayer.rating) {
-        bestPlayer = { name: p.name, rating: finalRating };
-      }
+    const finalRating = Math.max(30, Math.min(100, Math.round(r)));
+    homePlayerRatings[id] = finalRating / 10;
+
+    playersReport.push({ name: p.name, rating: finalRating });
+    if (finalRating > bestPlayer.rating) {
+      bestPlayer = { name: p.name, rating: finalRating };
     }
   });
 
   playersReport.sort((a, b) => b.rating - a.rating);
 
-  const homeScorersCount = homeScorers.reduce((acc, name) => {
-    acc[name] = (acc[name] || 0) + 1;
-    return acc;
-  }, {});
-  const awayScorersCount = awayScorers.reduce((acc, name) => {
-    acc[name] = (acc[name] || 0) + 1;
-    return acc;
-  }, {});
-  const homeAssistsCount = homeAssists.reduce((acc, name) => {
-    acc[name] = (acc[name] || 0) + 1;
-    return acc;
-  }, {});
-  const awayAssistsCount = awayAssists.reduce((acc, name) => {
-    acc[name] = (acc[name] || 0) + 1;
-    return acc;
-  }, {});
+  const countByName = (arr) =>
+    (arr || []).reduce((acc, name) => {
+      acc[name] = (acc[name] || 0) + 1;
+      return acc;
+    }, {});
 
-  // Placar exibido na ordem mandante x visitante
+  const homeScorersCount = countByName(homeScorers);
+  const awayScorersCount = countByName(awayScorers);
+  const homeAssistsCount = countByName(homeAssists);
+  const awayAssistsCount = countByName(awayAssists);
+
+  // Placar e colunas alinhados na ordem mandante (esquerda) x visitante (direita)
   const [leftName, rightName] = isUserHome
     ? [userTeamName, currentOpponent.name]
     : [currentOpponent.name, userTeamName];
@@ -127,60 +144,55 @@ export const handleMatchPostGame = async ({
   const [leftPen, rightPen] = isUserHome
     ? [homePenScore, awayPenScore]
     : [awayPenScore, homePenScore];
+  const [leftScorers, rightScorers] = isUserHome
+    ? [homeScorersCount, awayScorersCount]
+    : [awayScorersCount, homeScorersCount];
+  const [leftAssists, rightAssists] = isUserHome
+    ? [homeAssistsCount, awayAssistsCount]
+    : [awayAssistsCount, homeAssistsCount];
+
   let scoreDisplay = `${leftScore} x ${rightScore}`;
   if (homePenScore !== null && awayPenScore !== null) {
     scoreDisplay = `${leftScore} (${leftPen}) - (${rightPen}) ${rightScore}`;
   }
 
+  const formatColList = (obj, icon, emptyText) =>
+    Object.keys(obj).length > 0
+      ? Object.entries(obj)
+          .map(
+            ([name, count]) =>
+              `${icon} ${escapeHtml(name)} ${count > 1 ? `(${count})` : ""}`,
+          )
+          .join("<br>")
+      : emptyText;
+
   let scorersHTML =
     '<div style="display: flex; justify-content: space-around; font-size: 0.8rem; margin-bottom: 15px; text-align: left; background: #1a1a1a; padding: 10px; border-radius: 8px;">';
-  scorersHTML += `<div><strong style="color: #fff;">Gols (${userTeamName}):</strong><br>`;
-  scorersHTML +=
-    Object.keys(homeScorersCount).length > 0
-      ? Object.entries(homeScorersCount)
-          .map(([name, count]) => `⚽ ${name} ${count > 1 ? `(${count})` : ""}`)
-          .join("<br>")
-      : "Nenhum";
-  scorersHTML +=
-    `<br><br><strong style="color: #fff;">Assistências (${userTeamName}):</strong><br>`;
-  scorersHTML +=
-    Object.keys(homeAssistsCount).length > 0
-      ? Object.entries(homeAssistsCount)
-          .map(([name, count]) => `👟 ${name} ${count > 1 ? `(${count})` : ""}`)
-          .join("<br>")
-      : "Nenhuma";
+  scorersHTML += `<div><strong style="color: #fff;">Gols (${escapeHtml(leftName)}):</strong><br>`;
+  scorersHTML += formatColList(leftScorers, "⚽", "Nenhum");
+  scorersHTML += `<br><br><strong style="color: #fff;">Assistências (${escapeHtml(leftName)}):</strong><br>`;
+  scorersHTML += formatColList(leftAssists, "👟", "Nenhuma");
   scorersHTML += "</div>";
 
-  scorersHTML += `<div><strong style="color: #fff;">Gols (${currentOpponent.name}):</strong><br>`;
-  scorersHTML +=
-    Object.keys(awayScorersCount).length > 0
-      ? Object.entries(awayScorersCount)
-          .map(([name, count]) => `⚽ ${name} ${count > 1 ? `(${count})` : ""}`)
-          .join("<br>")
-      : "Nenhum";
-  scorersHTML +=
-    `<br><br><strong style="color: #fff;">Assistências (${currentOpponent.name}):</strong><br>`;
-  scorersHTML +=
-    Object.keys(awayAssistsCount).length > 0
-      ? Object.entries(awayAssistsCount)
-          .map(([name, count]) => `👟 ${name} ${count > 1 ? `(${count})` : ""}`)
-          .join("<br>")
-      : "Nenhuma";
+  scorersHTML += `<div><strong style="color: #fff;">Gols (${escapeHtml(rightName)}):</strong><br>`;
+  scorersHTML += formatColList(rightScorers, "⚽", "Nenhum");
+  scorersHTML += `<br><br><strong style="color: #fff;">Assistências (${escapeHtml(rightName)}):</strong><br>`;
+  scorersHTML += formatColList(rightAssists, "👟", "Nenhuma");
   scorersHTML += "</div></div>";
 
   let reportHTML = `<div style="text-align: center; margin-bottom: 15px;">
     <h3 style="color: var(--accent); margin: 0 0 5px 0;">Fim de Partida!</h3>
-    <p style="font-size: 1.2rem; font-weight: bold; margin: 0;">${leftName} ${scoreDisplay} ${rightName}</p>
+    <p style="font-size: 1.2rem; font-weight: bold; margin: 0;">${escapeHtml(leftName)} ${scoreDisplay} ${escapeHtml(rightName)}</p>
   </div>
   <div style="text-align: center; margin-bottom: 15px; color: var(--warning); font-weight: bold;">
-    🌟 MVP da Partida: ${bestPlayer.name} (${((bestPlayer.rating || 60) / 10).toFixed(1)})
+    🌟 MVP da Partida: ${escapeHtml(bestPlayer.name)} (${((bestPlayer.rating || 60) / 10).toFixed(1)})
   </div>
   ${scorersHTML}
   <div style="max-height: 350px; overflow-y: auto; text-align: left; background: #1a1a1a; padding: 10px; border-radius: 8px; font-size: 0.9rem;">`;
 
   playersReport.forEach((p) => {
     reportHTML += `<div style="display: flex; justify-content: space-between; padding: 8px 5px; border-bottom: 1px solid #333;">
-      <span>${p.name}</span>
+      <span>${escapeHtml(p.name)}</span>
       <strong style="color: ${getRatingColor(p.rating)}">${((p.rating || 60) / 10).toFixed(1)}</strong>
   </div>`;
   });
@@ -188,12 +200,7 @@ export const handleMatchPostGame = async ({
 
   await showCustomModal(reportHTML, "alert", "btn-primary");
 
-  let daysPassed = 7;
-  if (leagueData) {
-    const lastDate = leagueData.lastMatchDate || currentMatchDate - 7;
-    daysPassed = currentMatchDate - lastDate;
-    if (daysPassed < 1) daysPassed = 7;
-    if (daysPassed > 14) daysPassed = 14;
+  if (leagueData && compType !== "friendly") {
     leagueData.lastMatchDate = currentMatchDate;
   }
 
@@ -207,6 +214,7 @@ export const handleMatchPostGame = async ({
     homeFitnessTracker,
     compType,
   );
+
   const coachForDate = await Storage.getCoachInfo();
   await registerMatchResult(
     userTeamName,
@@ -220,7 +228,7 @@ export const handleMatchPostGame = async ({
     },
   );
 
-  if (isLeagueMatch) {
+  if (isLeagueMatch && leagueData) {
     leagueMatch.played = true;
     if (isHomeInLeague) {
       leagueMatch.homeScore = homeScore;
@@ -232,12 +240,12 @@ export const handleMatchPostGame = async ({
 
     const getTeam = (id) => {
       if (leagueData.divisions) {
-        for (let d of leagueData.divisions) {
-          let t = d.table.find((x) => x.id === id);
+        for (const d of leagueData.divisions) {
+          const t = (d.table || []).find((x) => x.id === id);
           if (t) return t;
         }
       }
-      return leagueData.table.find((x) => x.id === id);
+      return leagueData.table?.find((x) => x.id === id) || null;
     };
 
     const homeTeam = getTeam(leagueMatch.home);
@@ -267,35 +275,35 @@ export const handleMatchPostGame = async ({
         homeTeam.pts += 1;
         awayTeam.pts += 1;
       }
+
+      if (!leagueData.scorers) leagueData.scorers = {};
+      const updateScorers = (scorersArr, teamName) => {
+        (scorersArr || []).forEach((name) => {
+          const key = `${name} (${teamName})`;
+          if (!leagueData.scorers[key])
+            leagueData.scorers[key] = { name, team: teamName, goals: 0 };
+          leagueData.scorers[key].goals++;
+        });
+      };
+      updateScorers(isHomeInLeague ? homeScorers : awayScorers, homeTeam.name);
+      updateScorers(isHomeInLeague ? awayScorers : homeScorers, awayTeam.name);
+
+      if (!leagueData.assists) leagueData.assists = {};
+      const updateAssists = (assistsArr, teamName) => {
+        (assistsArr || []).forEach((name) => {
+          const key = `${name} (${teamName})`;
+          if (!leagueData.assists[key])
+            leagueData.assists[key] = {
+              name,
+              team: teamName,
+              assists: 0,
+            };
+          leagueData.assists[key].assists++;
+        });
+      };
+      updateAssists(isHomeInLeague ? homeAssists : awayAssists, homeTeam.name);
+      updateAssists(isHomeInLeague ? awayAssists : homeAssists, awayTeam.name);
     }
-
-    if (!leagueData.scorers) leagueData.scorers = {};
-    const updateScorers = (scorersArr, teamName) => {
-      scorersArr.forEach((name) => {
-        const key = `${name} (${teamName})`;
-        if (!leagueData.scorers[key])
-          leagueData.scorers[key] = { name, team: teamName, goals: 0 };
-        leagueData.scorers[key].goals++;
-      });
-    };
-    updateScorers(isHomeInLeague ? homeScorers : awayScorers, homeTeam.name);
-    updateScorers(isHomeInLeague ? awayScorers : homeScorers, awayTeam.name);
-
-    if (!leagueData.assists) leagueData.assists = {};
-    const updateAssists = (assistsArr, teamName) => {
-      assistsArr.forEach((name) => {
-        const key = `${name} (${teamName})`;
-        if (!leagueData.assists[key])
-          leagueData.assists[key] = {
-            name,
-            team: teamName,
-            assists: 0,
-          };
-        leagueData.assists[key].assists++;
-      });
-    };
-    updateAssists(isHomeInLeague ? homeAssists : awayAssists, homeTeam.name);
-    updateAssists(isHomeInLeague ? awayAssists : homeAssists, awayTeam.name);
 
     if (!leagueData.ratings) leagueData.ratings = {};
     const updateRatings = (ratingsArr, teamName) => {
@@ -308,15 +316,14 @@ export const handleMatchPostGame = async ({
             sumRatings: 0,
             matches: 0,
           };
-        // Mesma escala (0-10) usada nos jogos simulados pela IA
         leagueData.ratings[key].sumRatings += p.rating / 10;
         leagueData.ratings[key].matches++;
       });
     };
     updateRatings(playersReport, userTeamName);
-    const awayPlayersReport = awayActivePlayers.map((p) => {
+    const awayPlayersReport = (awayActivePlayers || []).map((p) => {
       let r = 60 + (!isWin && !isDraw ? 5 : 0) - (isWin ? 5 : 0);
-      r += awayScorers.filter((n) => n === p.name).length * 15;
+      r += (awayScorers || []).filter((n) => n === p.name).length * 15;
       return {
         name: p.name,
         rating: Math.max(30, Math.min(100, Math.round(r + (Math.random() * 15 - 7.5)))),
@@ -326,47 +333,42 @@ export const handleMatchPostGame = async ({
 
     await Storage.saveLeagueData(leagueData);
 
-    // As outras partidas da rodada são sempre simuladas. Antes, se o usuário
-    // respondia "não", a rodada não avançava e o mesmo jogo podia ser
-    // disputado de novo, somando pontos em dobro.
-    {
-      await simulateCurrentRound(true);
+    await simulateCurrentRound(true);
 
-      const updatedLeague = await Storage.getLeagueData();
-      const updatedUserDiv =
-        updatedLeague && updatedLeague.divisions
-          ? updatedLeague.divisions.find((d) => d.table.some((t) => t.isUser))
-          : updatedLeague;
+    const updatedLeague = await Storage.getLeagueData();
+    const updatedUserDiv =
+      updatedLeague && updatedLeague.divisions
+        ? updatedLeague.divisions.find((d) => d.table.some((t) => t.isUser))
+        : updatedLeague;
 
-      if (
-        updatedLeague &&
-        updatedUserDiv &&
-        updatedUserDiv.rounds &&
-        updatedLeague.currentRound <= updatedUserDiv.rounds.length
-      ) {
-        const playNext = await showCustomModal(
-          "Rodada da Liga finalizada! Deseja ir para a Prancheta Tática se preparar para o PRÓXIMO JOGO?",
-          "confirm",
-          "btn-primary",
-        );
-        if (playNext) {
-          closeSimulationView();
-          switchMainView("pitch"); // Abre a prancheta para escalar o time
-          return;
-        }
-      }
-
-      closeSimulationView();
-      switchMainView("league");
-      renderLeagueData();
-      showCustomModal(
-        "Rodada finalizada com sucesso! A tabela da Liga foi atualizada.",
-        "alert",
+    if (
+      updatedLeague &&
+      updatedUserDiv &&
+      updatedUserDiv.rounds &&
+      updatedLeague.currentRound <= updatedUserDiv.rounds.length
+    ) {
+      const playNext = await showCustomModal(
+        "Rodada da Liga finalizada! Deseja ir para a Prancheta Tática se preparar para o PRÓXIMO JOGO?",
+        "confirm",
         "btn-primary",
       );
-      return; // Termina a execução para não abrir o Dashboard
+      if (playNext) {
+        closeSimulationView();
+        switchMainView("pitch");
+        return;
+      }
     }
-  } else if (isCupMatch) {
+
+    closeSimulationView();
+    switchMainView("league");
+    renderLeagueData();
+    showCustomModal(
+      "Rodada finalizada com sucesso! A tabela da Liga foi atualizada.",
+      "alert",
+      "btn-primary",
+    );
+    return;
+  } else if (isCupMatch && leagueData) {
     cupMatch.played = true;
     if (isHomeInCup) {
       cupMatch.homeScore = homeScore;
@@ -384,9 +386,6 @@ export const handleMatchPostGame = async ({
       }
     }
     await Storage.saveLeagueData(leagueData);
-    // O restante da fase é simulado junto com a próxima rodada da liga
-    // (simulateCurrentRound), que já trata ida/volta, pênaltis e final.
-    // A simulação duplicada que existia aqui foi removida.
     closeSimulationView();
     renderApp();
     showCustomModal(
@@ -395,7 +394,7 @@ export const handleMatchPostGame = async ({
       "btn-primary",
     );
     return;
-  } else if (isContinentalMatch) {
+  } else if (isContinentalMatch && leagueData) {
     continentalMatch.played = true;
     if (isHomeInContinental) {
       continentalMatch.homeScore = homeScore;
@@ -413,8 +412,6 @@ export const handleMatchPostGame = async ({
       }
     }
 
-    // Fase de grupos: atualiza a tabela do grupo (o simulador da IA pula
-    // jogos já disputados, então ninguém mais faria isso).
     const cont = leagueData.continentalCup;
     if (cont && cont.currentPhaseIndex < 3 && Array.isArray(cont.groups)) {
       const group = cont.groups.find((g) => (g.matches || []).includes(continentalMatch));

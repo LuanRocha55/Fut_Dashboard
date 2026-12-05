@@ -66,8 +66,8 @@ const oppSavePhrases = [
 
 export const getRandomPhrase = (arr, vars) => {
   let phrase = arr[Math.floor(Math.random() * arr.length)];
-  for (const [key, value] of Object.entries(vars)) {
-    phrase = phrase.replace(`{${key}}`, value);
+  for (const [key, value] of Object.entries(vars || {})) {
+    phrase = phrase.replaceAll(`{${key}}`, () => String(value ?? ""));
   }
   return phrase;
 };

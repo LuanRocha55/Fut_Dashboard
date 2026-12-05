@@ -1,155 +1,306 @@
-const fs = require('fs');
-const Database = require('better-sqlite3');
-const path = require('path');
+const fs = require("fs");
+const path = require("path");
+const {
+  parseCSVLine,
+  normalizeString,
+  buildColumnIndex,
+} = require("../build_tools/gerador.js");
 
-const csvPath = path.join(__dirname, '../all_players.csv');
-const dbPath = path.join(__dirname, 'players.db');
+const DB_COLUMNS = [
+  "name",
+  "name_norm",
+  "ovr",
+  "position",
+  "alt_positions",
+  "nation",
+  "team",
+  "league",
+  "age",
+  "foot",
+  "playstyles",
+  "pac",
+  "sho",
+  "pas",
+  "dri",
+  "def",
+  "phy",
+  "stamina",
+  "acceleration",
+  "sprint_speed",
+  "positioning",
+  "finishing",
+  "shot_power",
+  "long_shots",
+  "volleys",
+  "penalties",
+  "vision",
+  "crossing",
+  "fk_acc",
+  "short_passing",
+  "long_passing",
+  "curve",
+  "agility",
+  "balance",
+  "reactions",
+  "ball_control",
+  "composure",
+  "interceptions",
+  "heading_acc",
+  "def_aware",
+  "stand_tackle",
+  "slide_tackle",
+  "jumping",
+  "strength",
+  "aggression",
+  "gk_diving",
+  "gk_handling",
+  "gk_kicking",
+  "gk_positioning",
+  "gk_reflexes",
+];
 
-// Remove se já existir para criar do zero
-if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+function toInt(val) {
+  const n = parseInt(val, 10);
+  return Number.isFinite(n) ? n : 0;
+}
 
-const db = new Database(dbPath);
+function getStr(row, idx) {
+  if (idx === -1 || row[idx] === undefined || row[idx] === "") return null;
+  return String(row[idx]).trim();
+}
 
-console.log("🚀 Iniciando migração de CSV para SQLite...");
+function getInt(row, idx) {
+  if (idx === -1 || row[idx] === undefined || row[idx] === "") return 0;
+  return toInt(row[idx]);
+}
 
-// Criar tabela de jogadores com índices para busca ultra rápida
-db.exec(`
-  CREATE TABLE players (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT,
-    ovr INTEGER,
-    position TEXT,
-    alt_positions TEXT,
-    nation TEXT,
-    team TEXT,
-    league TEXT,
-    age INTEGER,
-    foot TEXT,
-    playstyles TEXT,
-    pac INTEGER,
-    sho INTEGER,
-    pas INTEGER,
-    dri INTEGER,
-    def INTEGER,
-    phy INTEGER,
-    stamina INTEGER,
-    acceleration INTEGER,
-    sprint_speed INTEGER,
-    positioning INTEGER,
-    finishing INTEGER,
-    shot_power INTEGER,
-    long_shots INTEGER,
-    volleys INTEGER,
-    penalties INTEGER,
-    vision INTEGER,
-    crossing INTEGER,
-    fk_acc INTEGER,
-    short_passing INTEGER,
-    long_passing INTEGER,
-    curve INTEGER,
-    agility INTEGER,
-    balance INTEGER,
-    reactions INTEGER,
-    ball_control INTEGER,
-    composure INTEGER,
-    interceptions INTEGER,
-    heading_acc INTEGER,
-    def_aware INTEGER,
-    stand_tackle INTEGER,
-    slide_tackle INTEGER,
-    jumping INTEGER,
-    strength INTEGER,
-    aggression INTEGER
-  );
-  CREATE INDEX idx_player_name ON players(name);
-`);
+/**
+ * Converte uma linha CSV já parseada em um objeto e tupla ordenada de colunas do SQLite.
+ */
+function buildDbRow(values, cols) {
+  const name = getStr(values, cols.idxName) || "";
+  const record = {
+    name,
+    name_norm: normalizeString(name),
+    ovr: getInt(values, cols.idxOvr),
+    position: getStr(values, cols.idxPos),
+    alt_positions: getStr(values, cols.idxAltPos),
+    nation: getStr(values, cols.idxNat),
+    team: getStr(values, cols.idxClub),
+    league: getStr(values, cols.idxLeague),
+    age: getInt(values, cols.idxAge),
+    foot: getStr(values, cols.idxFoot),
+    playstyles: getStr(values, cols.idxPlayStyle),
+    pac: getInt(values, cols.idxPac),
+    sho: getInt(values, cols.idxSho),
+    pas: getInt(values, cols.idxPas),
+    dri: getInt(values, cols.idxDri),
+    def: getInt(values, cols.idxDef),
+    phy: getInt(values, cols.idxPhy),
+    stamina: getInt(values, cols.idxSta),
+    acceleration: getInt(values, cols.idxAcc),
+    sprint_speed: getInt(values, cols.idxSpr),
+    positioning: getInt(values, cols.idxPosit),
+    finishing: getInt(values, cols.idxFinish),
+    shot_power: getInt(values, cols.idxShotP),
+    long_shots: getInt(values, cols.idxLongS),
+    volleys: getInt(values, cols.idxVolleys),
+    penalties: getInt(values, cols.idxPenalties),
+    vision: getInt(values, cols.idxVision),
+    crossing: getInt(values, cols.idxCrossing),
+    fk_acc: getInt(values, cols.idxFKAcc),
+    short_passing: getInt(values, cols.idxShortP),
+    long_passing: getInt(values, cols.idxLongP),
+    curve: getInt(values, cols.idxCurve),
+    agility: getInt(values, cols.idxAgi),
+    balance: getInt(values, cols.idxBal),
+    reactions: getInt(values, cols.idxRea),
+    ball_control: getInt(values, cols.idxBallC),
+    composure: getInt(values, cols.idxComp),
+    interceptions: getInt(values, cols.idxInt),
+    heading_acc: getInt(values, cols.idxHead),
+    def_aware: getInt(values, cols.idxDefAw),
+    stand_tackle: getInt(values, cols.idxStandT),
+    slide_tackle: getInt(values, cols.idxSlideT),
+    jumping: getInt(values, cols.idxJump),
+    strength: getInt(values, cols.idxStr),
+    aggression: getInt(values, cols.idxAgg),
+    gk_diving: getInt(values, cols.idxDiv),
+    gk_handling: getInt(values, cols.idxHan),
+    gk_kicking: getInt(values, cols.idxKic),
+    gk_positioning: getInt(values, cols.idxPosGk),
+    gk_reflexes: getInt(values, cols.idxRef),
+  };
 
-const csvText = fs.readFileSync(csvPath, 'utf8');
-const lines = csvText.split('\n');
-const headers = lines[0].split(',').map(h => h.trim().replace(/"/g, ''));
+  const tuple = DB_COLUMNS.map((c) => record[c]);
+  return { record, tuple };
+}
 
-const insert = db.prepare(`
-  INSERT INTO players (
-    name, ovr, position, alt_positions, nation, team, league, age, foot, playstyles,
-    pac, sho, pas, dri, def, phy, stamina,
-    acceleration, sprint_speed, positioning, finishing, shot_power, long_shots, volleys, penalties,
-    vision, crossing, fk_acc, short_passing, long_passing, curve,
-    agility, balance, reactions, ball_control, composure,
-    interceptions, heading_acc, def_aware, stand_tackle, slide_tackle,
-    jumping, strength, aggression
-  ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
-    ?, ?, ?, ?, ?, ?, ?, 
-    ?, ?, ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?,
-    ?, ?, ?
-  )
-`);
-
-db.transaction(() => {
-  for (let i = 1; i < lines.length; i++) {
-    if (!lines[i].trim()) continue;
-    
-    // Regex para lidar com vírgulas dentro de aspas
-    const values = lines[i].split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(v => v.replace(/"/g, '').trim());
-    
-    const getVal = (headerName) => {
-      const idx = headers.indexOf(headerName);
-      return values[idx] || null;
-    };
-
-    insert.run(
-      getVal('Name'),
-      parseInt(getVal('OVR')) || 0,
-      getVal('Position'),
-      getVal('Alternative positions'),
-      getVal('Nation'),
-      getVal('Team'),
-      getVal('League'),
-      parseInt(getVal('Age')) || 0,
-      getVal('Preferred foot'),
-      getVal('play style'),
-      // Stats base
-      parseInt(getVal('PAC')) || 0,
-      parseInt(getVal('SHO')) || 0,
-      parseInt(getVal('PAS')) || 0,
-      parseInt(getVal('DRI')) || 0,
-      parseInt(getVal('DEF')) || 0,
-      parseInt(getVal('PHY')) || 0,
-      parseInt(getVal('Stamina')) || 0,
-      // Detalhadas
-      parseInt(getVal('Acceleration')) || 0,
-      parseInt(getVal('Sprint Speed')) || 0,
-      parseInt(getVal('Positioning')) || 0,
-      parseInt(getVal('Finishing')) || 0,
-      parseInt(getVal('Shot Power')) || 0,
-      parseInt(getVal('Long Shots')) || 0,
-      parseInt(getVal('Volleys')) || 0,
-      parseInt(getVal('Penalties')) || 0,
-      parseInt(getVal('Vision')) || 0,
-      parseInt(getVal('Crossing')) || 0,
-      parseInt(getVal('Free Kick Accuracy')) || 0,
-      parseInt(getVal('Short Passing')) || 0,
-      parseInt(getVal('Long Passing')) || 0,
-      parseInt(getVal('Curve')) || 0,
-      parseInt(getVal('Agility')) || 0,
-      parseInt(getVal('Balance')) || 0,
-      parseInt(getVal('Reactions')) || 0,
-      parseInt(getVal('Ball Control')) || 0,
-      parseInt(getVal('Composure')) || 0,
-      parseInt(getVal('Interceptions')) || 0,
-      parseInt(getVal('Heading Accuracy')) || 0,
-      parseInt(getVal('Def Awareness')) || 0,
-      parseInt(getVal('Standing Tackle')) || 0,
-      parseInt(getVal('Sliding Tackle')) || 0,
-      parseInt(getVal('Jumping')) || 0,
-      parseInt(getVal('Strength')) || 0,
-      parseInt(getVal('Aggression')) || 0
+function migrateCsvToSqlite({
+  csvPath = path.join(__dirname, "../all_players.csv"),
+  dbPath = path.join(__dirname, "players.db"),
+} = {}) {
+  let Database;
+  try {
+    Database = require("better-sqlite3");
+  } catch {
+    throw new Error(
+      "Módulo 'better-sqlite3' não encontrado. Execute 'npm install' para instalar better-sqlite3 antes de rodar a migração SQLite.",
     );
   }
-})();
 
-console.log("✅ Migração concluída com sucesso! players.db criado.");
-db.close();
+  if (!fs.existsSync(csvPath)) {
+    throw new Error(`CSV não encontrado: ${csvPath}`);
+  }
+
+  if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
+  const db = new Database(dbPath);
+
+  try {
+    db.exec(`
+      CREATE TABLE players (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT,
+        name_norm TEXT,
+        ovr INTEGER,
+        position TEXT,
+        alt_positions TEXT,
+        nation TEXT,
+        team TEXT,
+        league TEXT,
+        age INTEGER,
+        foot TEXT,
+        playstyles TEXT,
+        pac INTEGER,
+        sho INTEGER,
+        pas INTEGER,
+        dri INTEGER,
+        def INTEGER,
+        phy INTEGER,
+        stamina INTEGER,
+        acceleration INTEGER,
+        sprint_speed INTEGER,
+        positioning INTEGER,
+        finishing INTEGER,
+        shot_power INTEGER,
+        long_shots INTEGER,
+        volleys INTEGER,
+        penalties INTEGER,
+        vision INTEGER,
+        crossing INTEGER,
+        fk_acc INTEGER,
+        short_passing INTEGER,
+        long_passing INTEGER,
+        curve INTEGER,
+        agility INTEGER,
+        balance INTEGER,
+        reactions INTEGER,
+        ball_control INTEGER,
+        composure INTEGER,
+        interceptions INTEGER,
+        heading_acc INTEGER,
+        def_aware INTEGER,
+        stand_tackle INTEGER,
+        slide_tackle INTEGER,
+        jumping INTEGER,
+        strength INTEGER,
+        aggression INTEGER,
+        gk_diving INTEGER,
+        gk_handling INTEGER,
+        gk_kicking INTEGER,
+        gk_positioning INTEGER,
+        gk_reflexes INTEGER
+      );
+      CREATE INDEX idx_player_name ON players(name);
+      CREATE INDEX idx_player_name_norm ON players(name_norm);
+      CREATE INDEX idx_player_team ON players(team);
+    `);
+
+    const csvText = fs
+      .readFileSync(csvPath, "utf8")
+      .replace(/^\uFEFF/, "")
+      .replace(/\r\n?/g, "\n");
+    const lines = csvText.split("\n").filter((l) => l.trim().length > 0);
+    if (lines.length < 2) {
+      throw new Error("O arquivo CSV está vazio.");
+    }
+
+    const firstLine = lines[0];
+    const sep = firstLine.includes(";")
+      ? ";"
+      : firstLine.includes("\t")
+        ? "\t"
+        : ",";
+
+    const headers = parseCSVLine(firstLine, sep);
+    const cols = buildColumnIndex(headers);
+
+    const placeholders = DB_COLUMNS.map(() => "?").join(", ");
+    const insert = db.prepare(
+      `INSERT INTO players (${DB_COLUMNS.join(", ")}) VALUES (${placeholders})`,
+    );
+
+    let inserted = 0;
+    db.transaction(() => {
+      for (let i = 1; i < lines.length; i++) {
+        const values = parseCSVLine(lines[i], sep);
+        const { tuple } = buildDbRow(values, cols);
+        if (!tuple[0]) continue;
+        insert.run(...tuple);
+        inserted++;
+      }
+    })();
+
+    return { inserted, dbPath };
+  } finally {
+    db.close();
+  }
+}
+
+function parseArgs(argv) {
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      if (eq !== -1) {
+        opts[a.slice(2, eq)] = a.slice(eq + 1);
+      } else {
+        const key = a.slice(2);
+        const next = argv[i + 1];
+        if (next && !next.startsWith("--")) {
+          opts[key] = next;
+          i++;
+        } else {
+          opts[key] = true;
+        }
+      }
+    }
+  }
+  return opts;
+}
+
+if (require.main === module) {
+  const opts = parseArgs(process.argv.slice(2));
+  const csvPath = opts.csv
+    ? path.resolve(opts.csv)
+    : path.join(__dirname, "../all_players.csv");
+  const dbPath = opts.db
+    ? path.resolve(opts.db)
+    : path.join(__dirname, "players.db");
+
+  console.log("🚀 Iniciando migração de CSV para SQLite...");
+  try {
+    const res = migrateCsvToSqlite({ csvPath, dbPath });
+    console.log(`✅ Migração concluída! ${res.inserted} jogadores salvos em ${res.dbPath}.`);
+  } catch (err) {
+    console.error("❌ Erro na migração:", err.message);
+    process.exit(1);
+  }
+}
+
+module.exports = {
+  buildDbRow,
+  DB_COLUMNS,
+  migrateCsvToSqlite,
+};

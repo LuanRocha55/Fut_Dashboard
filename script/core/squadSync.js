@@ -1,343 +1,979 @@
 /**
  * squadSync.js
- * Serviço para sincronizar o elenco local com os dados reais da API-Football.
+ * Serviço para sincronizar o elenco local com API-Football ou TheSportsDB (gratuito),
+ * enriquecer atributos via SQLite/CSV e importar elencos locais (JSON/CSV).
  */
 
 import { API_KEYS_CONFIG } from "./apiConfig.js";
 import { expandAptitudes } from "./appCore.js";
+import { normalizePlayer } from "./appUtils.js";
 
-const API_KEY = localStorage.getItem("FUT_API_KEY") || API_KEYS_CONFIG.API_FOOTBALL || "";
-const BASE_URL = "https://v3.football.api-sports.io";
+const API_FOOTBALL_BASE = "https://v3.football.api-sports.io";
+const THESPORTSDB_BASE = "https://www.thesportsdb.com/api/v1/json/3";
+
+let _csvCachePromise = null;
 
 /**
- * Sincroniza o elenco de um time
- * @param {string} teamName Nome do time para busca
- * @param {number} baseTeamOvr OVR base do time para referência de atributos
- * @returns {Promise<Array|null>} Nova lista de jogadores
+ * Obtém dinamicamente a chave da API-Football configurada no navegador ou apiKeys.js.
  */
-export async function syncSquadWithAPI(teamName, baseTeamOvr = 75) {
-  if (!API_KEY) {
-    throw new Error("Chave de API não configurada em apiKeys.js");
+export function getApiFootballKey() {
+  try {
+    const stored =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem("FUT_API_KEY")
+        : "";
+    return (stored || API_KEYS_CONFIG.API_FOOTBALL || "").trim();
+  } catch {
+    return (API_KEYS_CONFIG.API_FOOTBALL || "").trim();
+  }
+}
+
+/**
+ * Retorna o provedor ativo para sincronização de elencos.
+ */
+export function getActiveSyncSource() {
+  return getApiFootballKey() ? "api-football" : "thesportsdb";
+}
+
+function normText(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function dbgToast(msg, color) {
+  if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+    window.dispatchEvent(new CustomEvent("dbgToast", { detail: { msg, color } }));
+  }
+}
+
+const POSITION_MAP = {
+  GK: "GOL",
+  GL: "GOL",
+  GOL: "GOL",
+  SW: "ZE",
+  CB: "ZE",
+  RCB: "ZD",
+  LCB: "ZE",
+  ZE: "ZE",
+  ZD: "ZD",
+  RB: "LD",
+  RWB: "LD",
+  LD: "LD",
+  LB: "LE",
+  LWB: "LE",
+  LE: "LE",
+  CDM: "VOL",
+  RDM: "VOL",
+  LDM: "VOL",
+  VOL: "VOL",
+  CM: "MC",
+  RCM: "MC",
+  LCM: "MC",
+  MC: "MC",
+  CAM: "MEI",
+  RAM: "MEI",
+  LAM: "MEI",
+  MEI: "MEI",
+  RM: "MD",
+  MD: "MD",
+  LM: "ME",
+  ME: "ME",
+  RW: "PD",
+  PD: "PD",
+  LW: "PE",
+  PE: "PE",
+  CF: "SA",
+  RF: "SA",
+  LF: "SA",
+  SA: "SA",
+  ST: "CA",
+  CA: "CA",
+};
+
+export function mapFIFAtoDash(fifaPos) {
+  const key = String(fifaPos || "").trim().toUpperCase();
+  return POSITION_MAP[key] || "MC";
+}
+
+function mapGenericPosition(posText) {
+  const t = normText(posText);
+  if (!t) return "MC";
+  if (t.includes("goalkeeper") || t === "gk" || t === "gol") return "GOL";
+  if (t.includes("left back") || t.includes("left wing back")) return "LE";
+  if (t.includes("right back") || t.includes("right wing back")) return "LD";
+  if (t.includes("defender") || t.includes("back")) return "ZE";
+  if (t.includes("defensive mid")) return "VOL";
+  if (t.includes("attacking mid")) return "MEI";
+  if (t.includes("left wing")) return "PE";
+  if (t.includes("right wing")) return "PD";
+  if (t.includes("left mid")) return "ME";
+  if (t.includes("right mid")) return "MD";
+  if (t.includes("midfield")) return "MC";
+  if (
+    t.includes("forward") ||
+    t.includes("striker") ||
+    t.includes("attacker") ||
+    t.includes("winger")
+  ) {
+    return "CA";
+  }
+  return mapFIFAtoDash(posText);
+}
+
+function clampStat(val, fallback = 65) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return Math.max(10, Math.min(99, Math.round(fallback)));
+  return Math.max(10, Math.min(99, Math.round(n)));
+}
+
+function parseIntOrNull(val) {
+  if (val === null || val === undefined || val === "") return null;
+  const n = parseInt(String(val).trim(), 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+function getRowField(row, ...keys) {
+  if (!row || typeof row !== "object") return undefined;
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== "") return row[key];
+  }
+  if (!row._lowerKeys) {
+    const lower = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (k !== "_lowerKeys") lower[k.toLowerCase().trim()] = v;
+    }
+    row._lowerKeys = lower;
+  }
+  for (const key of keys) {
+    const v = row._lowerKeys[key.toLowerCase()];
+    if (v !== undefined && v !== "") return v;
+  }
+  return undefined;
+}
+
+/**
+ * Parser RFC-4180 para uma linha CSV com aspas duplicadas ("").
+ */
+export function parseCSVLine(text, sep = ",") {
+  const ret = [];
+  let inQuote = false;
+  let value = "";
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (inQuote) {
+      if (char === '"') {
+        if (i < text.length - 1 && text[i + 1] === '"') {
+          value += '"';
+          i++;
+        } else {
+          inQuote = false;
+        }
+      } else {
+        value += char;
+      }
+    } else if (char === '"') {
+      inQuote = true;
+    } else if (char === sep) {
+      ret.push(value.trim());
+      value = "";
+    } else {
+      value += char;
+    }
+  }
+  ret.push(value.trim());
+  return ret;
+}
+
+/**
+ * Converte texto CSV (CRLF/LF/BOM, separadores , ; ou \t) em array de objetos.
+ */
+export function parseCSVText(text) {
+  const clean = String(text || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n");
+  const lines = clean.split("\n").filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+
+  const firstLine = lines[0];
+  const sep = firstLine.includes(";")
+    ? ";"
+    : firstLine.includes("\t")
+      ? "\t"
+      : ",";
+
+  const headers = parseCSVLine(firstLine, sep).map((h) => h.trim());
+  const rows = [];
+  for (let i = 1; i < lines.length; i++) {
+    const values = parseCSVLine(lines[i], sep);
+    const obj = {};
+    headers.forEach((h, idx) => {
+      if (h) obj[h] = values[idx] !== undefined ? values[idx] : "";
+    });
+    rows.push(obj);
+  }
+  return rows;
+}
+
+/**
+ * Busca um jogador em uma lista de registros CSV/SQLite usando normalização
+ * de acentos, iniciais abreviadas ("K. Mbappé") e preferência pelo clube.
+ */
+export function matchPlayerRecord(apiName, candidates, teamName = "") {
+  if (!apiName || !Array.isArray(candidates) || candidates.length === 0) return null;
+
+  const targetNorm = normText(apiName);
+  if (!targetNorm) return null;
+  const teamNorm = normText(teamName);
+
+  const pickBest = (matches) => {
+    if (matches.length === 0) return null;
+    if (matches.length === 1 || !teamNorm) return matches[0];
+    const sameClub = matches.find((c) => {
+      const cTeam = normText(getRowField(c, "Team", "club_name", "club", "team_name", "team"));
+      return cTeam && (cTeam === teamNorm || cTeam.includes(teamNorm) || teamNorm.includes(cTeam));
+    });
+    return sameClub || matches[0];
+  };
+
+  // 1. Nome completo exato normalizado
+  const exactMatches = candidates.filter((c) => {
+    const cName = normText(getRowField(c, "Name", "short_name", "name", "player_name", "known_as"));
+    return cName === targetNorm;
+  });
+  if (exactMatches.length > 0) return pickBest(exactMatches);
+
+  // 2. Inicial abreviada + sobrenome exato (ex: "K. Mbappé" vs "Kylian Mbappé")
+  const targetParts = targetNorm.split(" ").filter(Boolean);
+  if (targetParts.length >= 2) {
+    const tFirstInitial = targetParts[0][0];
+    const tLast = targetParts[targetParts.length - 1];
+
+    if (tLast.length >= 3) {
+      const abbrevMatches = candidates.filter((c) => {
+        const cName = normText(getRowField(c, "Name", "short_name", "name", "player_name", "known_as"));
+        const cParts = cName.split(" ").filter(Boolean);
+        if (cParts.length < 2) return false;
+        const cFirstInitial = cParts[0][0];
+        const cLast = cParts[cParts.length - 1];
+        return cFirstInitial === tFirstInitial && cLast === tLast;
+      });
+      if (abbrevMatches.length > 0) return pickBest(abbrevMatches);
+    }
+
+    // 3. Sobrenome longo (>= 4) + mesma inicial em algum token
+    if (tLast.length >= 4) {
+      const surnameMatches = candidates.filter((c) => {
+        const cName = normText(getRowField(c, "Name", "short_name", "name", "player_name", "known_as"));
+        const cParts = cName.split(" ").filter(Boolean);
+        if (cParts.length === 0) return false;
+        const cLast = cParts[cParts.length - 1];
+        return cLast === tLast && cParts[0][0] === tFirstInitial;
+      });
+      if (surnameMatches.length > 0) return pickBest(surnameMatches);
+    }
   }
 
-  try {
-    // 1. Buscar o ID do time
-    const teamRes = await fetch(`${BASE_URL}/teams?search=${encodeURIComponent(teamName)}`, {
-      headers: { 'x-apisports-key': API_KEY }
-    });
-    const teamData = await teamRes.json();
-    const teamId = teamData?.response?.[0]?.team?.id;
+  return null;
+}
 
-    if (!teamId) {
-      throw new Error(`Time "${teamName}" não encontrado na API.`);
+function buildCanonicalDetailedStats(csvP, baseOvr) {
+  if (!csvP) return generateDefaultDetailedStats(baseOvr);
+
+  const pick = (...keys) => {
+    const val = parseIntOrNull(getRowField(csvP, ...keys));
+    return clampStat(val ?? baseOvr, baseOvr);
+  };
+
+  return {
+    acceleration: pick("Acceleration", "acceleration"),
+    sprintSpeed: pick("Sprint Speed", "sprint_speed"),
+    positioning: pick("Positioning", "positioning"),
+    finishing: pick("Finishing", "finishing"),
+    shotPower: pick("Shot Power", "shot_power"),
+    longShots: pick("Long Shots", "long_shots"),
+    volleys: pick("Volleys", "volleys"),
+    penalties: pick("Penalties", "penalties"),
+    vision: pick("Vision", "vision"),
+    crossing: pick("Crossing", "crossing"),
+    freeKickAccuracy: pick("Free Kick Accuracy", "free_kick_accuracy", "fk_acc"),
+    shortPassing: pick("Short Passing", "short_passing"),
+    longPassing: pick("Long Passing", "long_passing"),
+    curve: pick("Curve", "curve"),
+    dribbling: pick("Dribbling", "dribbling"),
+    agility: pick("Agility", "agility"),
+    balance: pick("Balance", "balance"),
+    reactions: pick("Reactions", "reactions"),
+    ballControl: pick("Ball Control", "ball_control"),
+    composure: pick("Composure", "composure"),
+    interceptions: pick("Interceptions", "interceptions"),
+    headingAccuracy: pick("Heading Accuracy", "heading_accuracy", "heading_acc"),
+    defAwareness: pick("Def Awareness", "def_awareness", "def_aware"),
+    standingTackle: pick("Standing Tackle", "standing_tackle", "stand_tackle"),
+    slidingTackle: pick("Sliding Tackle", "sliding_tackle", "slide_tackle"),
+    jumping: pick("Jumping", "jumping"),
+    stamina: pick("Stamina", "power_stamina", "stamina"),
+    strength: pick("Strength", "strength"),
+    aggression: pick("Aggression", "aggression"),
+  };
+}
+
+function generateDefaultDetailedStats(ovr) {
+  const v = clampStat(ovr, 70);
+  return {
+    acceleration: v,
+    sprintSpeed: v,
+    positioning: v,
+    finishing: v,
+    shotPower: v,
+    longShots: v,
+    volleys: v,
+    penalties: v,
+    vision: v,
+    crossing: v,
+    freeKickAccuracy: v,
+    shortPassing: v,
+    longPassing: v,
+    curve: v,
+    dribbling: v,
+    agility: v,
+    balance: v,
+    reactions: v,
+    ballControl: v,
+    composure: v,
+    interceptions: v,
+    headingAccuracy: v,
+    defAwareness: v,
+    standingTackle: v,
+    slidingTackle: v,
+    jumping: v,
+    stamina: Math.max(60, v),
+    strength: v,
+    aggression: v,
+  };
+}
+
+function buildPlayerStats(csvP, aptitudes, baseOvr) {
+  const isGK = aptitudes.includes("GOL");
+  if (isGK) {
+    const alc = clampStat(
+      parseIntOrNull(getRowField(csvP, "GK Diving", "goalkeeping_diving", "gk_diving")),
+      baseOvr,
+    );
+    const seg = clampStat(
+      parseIntOrNull(getRowField(csvP, "GK Handling", "goalkeeping_handling", "gk_handling")),
+      baseOvr,
+    );
+    const ref = clampStat(
+      parseIntOrNull(getRowField(csvP, "GK Reflexes", "goalkeeping_reflexes", "gk_reflexes")),
+      baseOvr,
+    );
+    const pos = clampStat(
+      parseIntOrNull(getRowField(csvP, "GK Positioning", "goalkeeping_positioning", "gk_positioning")),
+      baseOvr,
+    );
+    const esp = clampStat(Math.round((ref + alc) / 2), baseOvr);
+    const vel = clampStat(
+      parseIntOrNull(getRowField(csvP, "GK Speed", "goalkeeping_speed", "Sprint Speed", "sprint_speed")),
+      45,
+    );
+    const sta = clampStat(
+      parseIntOrNull(getRowField(csvP, "Stamina", "power_stamina", "stamina")),
+      80,
+    );
+    return { alc, seg, esp, ref, pos, vel, sta };
+  }
+
+  if (csvP) {
+    return {
+      vel: clampStat(parseIntOrNull(getRowField(csvP, "PAC", "pace", "pac")), baseOvr),
+      fin: clampStat(parseIntOrNull(getRowField(csvP, "SHO", "shooting", "sho")), baseOvr),
+      pas: clampStat(parseIntOrNull(getRowField(csvP, "PAS", "passing", "pas")), baseOvr),
+      dri: clampStat(parseIntOrNull(getRowField(csvP, "DRI", "dribbling", "dri")), baseOvr),
+      def: clampStat(parseIntOrNull(getRowField(csvP, "DEF", "defending", "def")), baseOvr),
+      fis: clampStat(parseIntOrNull(getRowField(csvP, "PHY", "physic", "phy")), baseOvr),
+      sta: clampStat(parseIntOrNull(getRowField(csvP, "Stamina", "power_stamina", "stamina")), 78),
+    };
+  }
+
+  return {
+    vel: clampStat(baseOvr),
+    fin: clampStat(baseOvr),
+    pas: clampStat(baseOvr),
+    dri: clampStat(baseOvr),
+    def: clampStat(baseOvr),
+    fis: clampStat(baseOvr),
+    sta: 80,
+  };
+}
+
+function finalizeSquadOrdering(players) {
+  const sorted = [...players].sort((a, b) => (b.ovr || 0) - (a.ovr || 0));
+  const usedNumbers = new Set();
+  const gkCandidates = sorted.filter((p) => p.aptitude?.[0] === "GOL");
+  const starterGkId = gkCandidates[0]?.id ?? null;
+
+  const starterIds = new Set();
+  if (starterGkId !== null) starterIds.add(starterGkId);
+  for (const p of sorted) {
+    if (starterIds.size >= 11) break;
+    if (!starterIds.has(p.id) && (starterGkId === null || p.aptitude?.[0] !== "GOL")) {
+      starterIds.add(p.id);
     }
+  }
+  for (const p of sorted) {
+    if (starterIds.size >= 11) break;
+    starterIds.add(p.id);
+  }
 
-    // 2. Buscar o elenco completo (nomes e números)
-    dbgToast("👥 Baixando lista de jogadores...", "#00ff88");
-    const squadRes = await fetch(`${BASE_URL}/players/squads?team=${teamId}`, {
-      headers: { 'x-apisports-key': API_KEY }
-    });
-    const squadData = await squadRes.json();
-    const players = squadData?.response?.[0]?.players || [];
-
-    if (players.length === 0) {
-      throw new Error("Nenhum jogador encontrado para este time na API.");
+  let captainAssigned = false;
+  return sorted.map((p, idx) => {
+    let num = parseInt(p.number, 10);
+    if (!Number.isFinite(num) || num <= 0 || usedNumbers.has(num)) {
+      num = idx + 1;
+      while (usedNumbers.has(num)) num++;
     }
+    usedNumbers.add(num);
 
-    // 3. Buscar estatísticas de performance (notas médias) - Suporta paginação para pegar todo o elenco
-    const currentYear = new Date().getFullYear();
-    let season = currentYear - 1; // 2025
+    const isStarter = starterIds.has(p.id);
+    const isCaptain = isStarter && !captainAssigned;
+    if (isCaptain) captainAssigned = true;
 
+    return normalizePlayer({
+      ...p,
+      id: idx + 1,
+      number: num,
+      status: isStarter ? "titular" : "reserva",
+      captain: isCaptain,
+    });
+  });
+}
+
+/**
+ * Busca elenco gratuito no TheSportsDB (sem necessidade de chave privada).
+ */
+export async function fetchSquadFromTheSportsDB(teamName) {
+  if (!teamName) throw new Error("Nome do time inválido.");
+
+  const searchRes = await fetch(
+    `${THESPORTSDB_BASE}/searchteams.php?t=${encodeURIComponent(teamName)}`,
+  );
+  if (!searchRes.ok) {
+    throw new Error(`TheSportsDB indisponível (HTTP ${searchRes.status}).`);
+  }
+  const searchData = await searchRes.json();
+  const soccerTeams = (searchData?.teams || []).filter(
+    (t) => !t.strSport || String(t.strSport).toLowerCase() === "soccer",
+  );
+  if (soccerTeams.length === 0) {
+    throw new Error(`Time "${teamName}" não encontrado no TheSportsDB.`);
+  }
+
+  const targetNorm = normText(teamName);
+  const teamObj =
+    soccerTeams.find((t) => normText(t.strTeam) === targetNorm) ||
+    soccerTeams.find((t) => normText(t.strTeam).includes(targetNorm)) ||
+    soccerTeams[0];
+
+  const playersRes = await fetch(
+    `${THESPORTSDB_BASE}/lookup_all_players.php?id=${encodeURIComponent(teamObj.idTeam)}`,
+  );
+  if (!playersRes.ok) {
+    throw new Error(`Falha ao carregar jogadores no TheSportsDB (HTTP ${playersRes.status}).`);
+  }
+  const playersData = await playersRes.json();
+  const rawPlayers = playersData?.player || [];
+  if (rawPlayers.length === 0) {
+    throw new Error(`Nenhum jogador encontrado para "${teamObj.strTeam}" no TheSportsDB.`);
+  }
+
+  const currentYear = new Date().getFullYear();
+  return rawPlayers
+    .filter((p) => p && p.strPlayer)
+    .map((p) => {
+      let age = 25;
+      if (p.dateBorn && /^\d{4}/.test(p.dateBorn)) {
+        const y = parseInt(p.dateBorn.slice(0, 4), 10);
+        if (y > 1970 && y < currentYear) age = currentYear - y;
+      }
+      return {
+        apiId: p.idPlayer || null,
+        name: p.strPlayer.trim(),
+        position: mapGenericPosition(p.strPosition),
+        number: parseInt(p.strNumber, 10) || 0,
+        age,
+        nationality: p.strNationality || "INT",
+        foot:
+          String(p.strSide || "").toLowerCase() === "left"
+            ? "Canhoto"
+            : "Destro",
+        rating: null,
+      };
+    });
+}
+
+async function fetchSquadFromAPIFootball(teamName, apiKey) {
+  const headers = { "x-apisports-key": apiKey };
+  const teamRes = await fetch(
+    `${API_FOOTBALL_BASE}/teams?search=${encodeURIComponent(teamName)}`,
+    { headers },
+  );
+  if (!teamRes.ok) {
+    throw new Error(`API-Football retornou HTTP ${teamRes.status}.`);
+  }
+  const teamData = await teamRes.json();
+  if (teamData?.errors && Object.keys(teamData.errors).length > 0) {
+    throw new Error(Object.values(teamData.errors).join("; "));
+  }
+  const teamId = teamData?.response?.[0]?.team?.id;
+  if (!teamId) {
+    throw new Error(`Time "${teamName}" não encontrado na API-Football.`);
+  }
+
+  dbgToast("👥 Baixando elenco da API-Football...", "#00ff88");
+  const squadRes = await fetch(`${API_FOOTBALL_BASE}/players/squads?team=${teamId}`, {
+    headers,
+  });
+  if (!squadRes.ok) {
+    throw new Error(`Erro ao baixar elenco da API-Football (HTTP ${squadRes.status}).`);
+  }
+  const squadData = await squadRes.json();
+  const players = squadData?.response?.[0]?.players || [];
+  if (players.length === 0) {
+    throw new Error("Nenhum jogador retornado pela API-Football.");
+  }
+
+  const currentYear = new Date().getFullYear();
+  const candidateSeasons = [currentYear, currentYear - 1, currentYear - 2];
+  let playerStats = [];
+
+  for (const season of candidateSeasons) {
     dbgToast(`📊 Analisando performance (${season})...`, "#00aaff");
-
-    let playerStats = [];
-
-    // Busca as duas primeiras páginas (total 40 jogadores) para garantir o elenco todo
+    const seasonStats = [];
     for (let page = 1; page <= 2; page++) {
-      const statsRes = await fetch(`${BASE_URL}/players?team=${teamId}&season=${season}&page=${page}`, {
-        headers: { 'x-apisports-key': API_KEY }
-      });
+      const statsRes = await fetch(
+        `${API_FOOTBALL_BASE}/players?team=${teamId}&season=${season}&page=${page}`,
+        { headers },
+      );
+      if (!statsRes.ok) break;
       const statsData = await statsRes.json();
-      if (statsData?.response) {
-        playerStats = playerStats.concat(statsData.response);
-      }
-      // Se a primeira página já veio vazia, nem tenta a segunda
-      if (page === 1 && (!statsData?.response || statsData.response.length === 0)) {
-        season = currentYear - 2; // Tenta 2024
-        dbgToast(`🔄 Sem dados em ${currentYear - 1}. Tentando ${season}...`, "#ffaa00");
-        page = 0; // Reinicia o loop para a nova temporada
-        playerStats = [];
-        continue;
-      }
-      // Se a página atual veio com menos de 20, já pegamos todo mundo
-      if (statsData?.response?.length < 20) break;
+      const batch = statsData?.response || [];
+      if (batch.length === 0) break;
+      seasonStats.push(...batch);
+      if (batch.length < 20) break;
     }
+    if (seasonStats.length > 0) {
+      playerStats = seasonStats;
+      break;
+    }
+  }
 
-    const ratingMap = {};
-    playerStats.forEach(item => {
-      const pId = item.player.id;
-      // Pega a nota da primeira estatística disponível (geralmente a liga principal)
-      const rating = item.statistics?.[0]?.games?.rating;
-      if (rating && rating !== "null") {
-        ratingMap[pId] = parseFloat(rating);
-      }
-    });
+  const ratingMap = {};
+  const nationMap = {};
+  playerStats.forEach((item) => {
+    const pId = item?.player?.id;
+    if (!pId) return;
+    const rating = item.statistics?.[0]?.games?.rating;
+    if (rating && rating !== "null") {
+      const parsed = parseFloat(rating);
+      if (Number.isFinite(parsed)) ratingMap[pId] = parsed;
+    }
+    if (item.player?.nationality) {
+      nationMap[pId] = item.player.nationality;
+    }
+  });
 
-    // 4. Buscar enriquecimento no Banco de Dados (SQLite) ou CSV (Fallback)
-    let csvPlayers = [];
-    let db = null;
-    const isElectron = typeof process !== 'undefined' && process.versions && process.versions.electron;
+  return players.map((p) => ({
+    apiId: p.id,
+    name: p.name,
+    position: mapGenericPosition(p.position),
+    number: p.number || 0,
+    age: p.age || 25,
+    nationality: nationMap[p.id] || "INT",
+    foot: null,
+    rating: ratingMap[p.id] ?? null,
+  }));
+}
 
-    if (isElectron) {
+async function loadLocalCsvCandidates() {
+  if (!_csvCachePromise) {
+    _csvCachePromise = (async () => {
       try {
-        const Database = require('better-sqlite3');
-        const path = require('path');
-        const dbPath = path.join(process.cwd(), 'database', 'players.db');
-        db = new Database(dbPath);
+        const csvRes = await fetch("./all_players.csv");
+        if (!csvRes.ok) return [];
+        const csvText = await csvRes.text();
+        return parseCSVText(csvText);
+      } catch (err) {
+        console.warn("Não foi possível carregar all_players.csv:", err);
+        return [];
+      }
+    })();
+  }
+  return _csvCachePromise;
+}
+
+function mapSqliteRowToCsvShape(row) {
+  if (!row) return null;
+  return {
+    Name: row.name,
+    OVR: row.ovr,
+    Position: row.position,
+    "Alternative positions": row.alt_positions,
+    Nation: row.nation,
+    Team: row.team,
+    League: row.league,
+    Age: row.age,
+    "Preferred foot": row.foot,
+    "play style": row.playstyles,
+    PAC: row.pac,
+    SHO: row.sho,
+    PAS: row.pas,
+    DRI: row.dri,
+    DEF: row.def,
+    PHY: row.phy,
+    Stamina: row.stamina,
+    Acceleration: row.acceleration,
+    "Sprint Speed": row.sprint_speed,
+    Positioning: row.positioning,
+    Finishing: row.finishing,
+    "Shot Power": row.shot_power,
+    "Long Shots": row.long_shots,
+    Volleys: row.volleys,
+    Penalties: row.penalties,
+    Vision: row.vision,
+    Crossing: row.crossing,
+    "Free Kick Accuracy": row.fk_acc,
+    "Short Passing": row.short_passing,
+    "Long Passing": row.long_passing,
+    Curve: row.curve,
+    Dribbling: row.dri,
+    Agility: row.agility,
+    Balance: row.balance,
+    Reactions: row.reactions,
+    "Ball Control": row.ball_control,
+    Composure: row.composure,
+    Interceptions: row.interceptions,
+    "Heading Accuracy": row.heading_acc,
+    "Def Awareness": row.def_aware,
+    "Standing Tackle": row.stand_tackle,
+    "Sliding Tackle": row.slide_tackle,
+    Jumping: row.jumping,
+    Strength: row.strength,
+    Aggression: row.aggression,
+    "GK Diving": row.gk_diving,
+    "GK Handling": row.gk_handling,
+    "GK Kicking": row.gk_kicking,
+    "GK Positioning": row.gk_positioning,
+    "GK Reflexes": row.gk_reflexes,
+  };
+}
+
+function lookupInSqlite(db, playerName) {
+  if (!db || !playerName) return null;
+  try {
+    const hasNormCol = db
+      .prepare("PRAGMA table_info(players)")
+      .all()
+      .some((c) => c.name === "name_norm");
+
+    let row = null;
+    if (hasNormCol) {
+      row = db
+        .prepare("SELECT * FROM players WHERE name_norm = ? LIMIT 1")
+        .get(normText(playerName));
+    }
+    if (!row) {
+      row = db
+        .prepare("SELECT * FROM players WHERE LOWER(name) = LOWER(?) LIMIT 1")
+        .get(playerName);
+    }
+    if (!row) {
+      row = db
+        .prepare("SELECT * FROM players WHERE name LIKE ? LIMIT 1")
+        .get(`%${playerName}%`);
+    }
+    return mapSqliteRowToCsvShape(row);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sincroniza o elenco de um time via API-Football (se houver chave) ou
+ * TheSportsDB (gratuito), enriquecendo atributos com SQLite/CSV locais.
+ * @param {string} teamName Nome do clube
+ * @param {number} baseTeamOvr OVR médio de referência do clube
+ * @param {{ forceFree?: boolean, allowFallback?: boolean }} options
+ */
+export async function syncSquadWithAPI(teamName, baseTeamOvr = 75, options = {}) {
+  const apiKey = getApiFootballKey();
+  let rawPlayers = null;
+  let usedSource = "TheSportsDB (Gratuito)";
+
+  if (apiKey && options.forceFree !== true) {
+    try {
+      rawPlayers = await fetchSquadFromAPIFootball(teamName, apiKey);
+      usedSource = "API-Football";
+    } catch (apiErr) {
+      if (options.allowFallback === false) {
+        throw apiErr;
+      }
+      dbgToast("⚠️ API-Football indisponível, usando TheSportsDB gratuito...", "#ffaa00");
+      rawPlayers = await fetchSquadFromTheSportsDB(teamName);
+      usedSource = "TheSportsDB (Gratuito)";
+    }
+  } else {
+    dbgToast("🌐 Buscando elenco gratuito no TheSportsDB...", "#00aaff");
+    rawPlayers = await fetchSquadFromTheSportsDB(teamName);
+  }
+
+  let db = null;
+  let csvPlayers = [];
+
+  try {
+    const isElectron =
+      typeof process !== "undefined" && process.versions && process.versions.electron;
+    if (isElectron && typeof require === "function") {
+      try {
+        const Database = require("better-sqlite3");
+        const path = require("path");
+        const dbPath = path.join(process.cwd(), "database", "players.db");
+        db = new Database(dbPath, { readonly: true });
         dbgToast("📂 Conectado ao Banco de Dados SQLite", "#00ff88");
       } catch (dbErr) {
-        console.warn("Erro ao conectar ao SQLite, tentando fallback CSV...", dbErr);
+        console.warn("Erro ao abrir SQLite, tentando fallback CSV:", dbErr);
       }
     }
 
     if (!db) {
-      dbgToast("📄 Lendo base de dados local (CSV)...", "#aa00ff");
-      try {
-        const csvRes = await fetch("../../all_players.csv");
-        const csvText = await csvRes.text();
-        csvPlayers = parseCSV(csvText);
-      } catch (csvErr) {
-        console.warn("Não foi possível carregar o CSV.", csvErr);
-      }
+      csvPlayers = await loadLocalCsvCandidates();
     }
 
-    // 5. Converter para o formato do Dashboard com enriquecimento
-    const safeBaseOvr = Math.max(78, baseTeamOvr); 
-    const unknownBaseOvr = 55;
+    const enriched = rawPlayers.map((p, index) => {
+      const csvP = db
+        ? lookupInSqlite(db, p.name)
+        : matchPlayerRecord(p.name, csvPlayers, teamName);
 
-    const result = players.map((p, index) => {
-      const apiPos = mapPosition(p.position);
-      const number = p.number || 0;
-      
-      // Tentar achar o jogador (No Banco ou no CSV)
-      let csvP = null;
-      if (db) {
-        // Busca inteligente no SQLite
-        const query = db.prepare("SELECT * FROM players WHERE name = ? OR name LIKE ? LIMIT 1");
-        csvP = query.get(p.name, `%${p.name}%`);
-        
-        // Se achou no banco, precisamos normalizar as chaves para bater com o resto do código
-        if (csvP) {
-           csvP.Name = csvP.name;
-           csvP.OVR = csvP.ovr;
-           csvP.Position = csvP.position;
-           csvP["Alternative positions"] = csvP.alt_positions;
-           csvP.Nation = csvP.nation;
-           csvP.Age = csvP.age;
-           csvP["Preferred foot"] = csvP.foot;
-           csvP["play style"] = csvP.playstyles;
-           csvP.PAC = csvP.pac; csvP.SHO = csvP.sho; csvP.PAS = csvP.pas;
-           csvP.DRI = csvP.dri; csvP.DEF = csvP.def; csvP.PHY = csvP.phy;
-           csvP.Stamina = csvP.stamina;
-           // Detalhadas
-           csvP.Acceleration = csvP.acceleration; csvP["Sprint Speed"] = csvP.sprint_speed;
-           csvP.Positioning = csvP.positioning; csvP.Finishing = csvP.finishing;
-           csvP["Shot Power"] = csvP.shot_power; csvP["Long Shots"] = csvP.long_shots;
-           csvP.Volleys = csvP.volleys; csvP.Penalties = csvP.penalties;
-           csvP.Vision = csvP.vision; csvP.Crossing = csvP.crossing;
-           csvP["Free Kick Accuracy"] = csvP.fk_acc; csvP["Short Passing"] = csvP.short_passing;
-           csvP["Long Passing"] = csvP.long_passing; csvP.Curve = csvP.curve;
-           csvP.Agility = csvP.agility; csvP.Balance = csvP.balance;
-           csvP.Reactions = csvP.reactions; csvP["Ball Control"] = csvP.ball_control;
-           csvP.Composure = csvP.composure; csvP.Interceptions = csvP.interceptions;
-           csvP["Heading Accuracy"] = csvP.heading_acc; csvP["Def Awareness"] = csvP.def_aware;
-           csvP["Standing Tackle"] = csvP.stand_tackle; csvP["Sliding Tackle"] = csvP.slide_tackle;
-           csvP.Jumping = csvP.jumping; csvP.Strength = csvP.strength;
-           csvP.Aggression = csvP.aggression;
-        }
-      } else {
-        csvP = findInCSV(csvPlayers, p.name);
-      }
-      
+      const realRating = Number(p.rating);
+      const csvOvr = csvP
+        ? parseIntOrNull(getRowField(csvP, "OVR", "overall", "ovr"))
+        : null;
+
       let baseOvr;
-      const realRating = ratingMap[p.id];
-
-      if (realRating && realRating > 0) {
-        baseOvr = Math.round(realRating * 10 + 15);
-      } else if (csvP) {
-        baseOvr = parseInt(csvP.OVR) || safeBaseOvr;
+      if (csvOvr !== null && csvOvr > 0) {
+        baseOvr =
+          Number.isFinite(realRating) && realRating > 0
+            ? Math.round(csvOvr + Math.max(-4, Math.min(4, (realRating - 6.8) * 3)))
+            : csvOvr;
+      } else if (Number.isFinite(realRating) && realRating > 0) {
+        baseOvr = Math.max(50, Math.min(88, Math.round(62 + (realRating - 6.0) * 14)));
       } else {
-        baseOvr = unknownBaseOvr + Math.floor(Math.random() * 8); 
+        baseOvr = Math.max(
+          55,
+          Math.min(82, Math.round((Number(baseTeamOvr) || 75) - 4 + (Math.random() * 6 - 3))),
+        );
       }
-
       baseOvr = Math.max(45, Math.min(99, baseOvr));
-      
+
       let aptitudes;
       if (csvP) {
-        const mainPos = mapFIFAtoDash(csvP.Position);
-        const altPosStr = csvP["Alternative positions"] || "";
-        const altPos = altPosStr.split(",").filter(s => s.trim()).map(pos => mapFIFAtoDash(pos.trim()));
-        aptitudes = expandAptitudes([mainPos, ...altPos]);
+        const rawPos = getRowField(csvP, "Position", "player_positions", "position") || "MC";
+        const primary = String(rawPos)
+          .split(",")
+          .map((s) => mapFIFAtoDash(s.trim()))
+          .filter(Boolean);
+        const altPosStr =
+          getRowField(csvP, "Alternative positions", "alternative_positions", "alt_positions") || "";
+        const altPos = String(altPosStr)
+          .split(",")
+          .map((s) => mapFIFAtoDash(s.trim()))
+          .filter(Boolean);
+        aptitudes = expandAptitudes([...new Set([...primary, ...altPos])]);
       } else {
-        let initialAptitudes = [apiPos];
-        if (apiPos === "ZE" && [2,3,4,6,12,13,14,16,17,21,22,25,27,29].includes(number)) initialAptitudes.push("LE", "LD");
-        else if (apiPos === "CA" && [7,11,17,18,19,20,21,22,23,25,27,30].includes(number)) initialAptitudes.push("PE", "PD", "SA");
-        else if (apiPos === "MC" && [8,10,20,21,23,24,26,28,30].includes(number)) initialAptitudes.push("MEI", "ME", "MD");
-        aptitudes = expandAptitudes(initialAptitudes);
+        const apiPos = p.position || "MC";
+        const initial = [apiPos];
+        const num = p.number || 0;
+        if (apiPos === "ZE" && [2, 3, 6, 12, 13, 16].includes(num)) initial.push("LE", "LD");
+        else if (apiPos === "CA" && [7, 11, 17, 20, 27].includes(num)) initial.push("PE", "PD", "SA");
+        else if (apiPos === "MC" && [8, 10, 21, 23].includes(num)) initial.push("MEI");
+        aptitudes = expandAptitudes(initial);
       }
 
-      const stats = {};
-      if (csvP) {
-        stats.vel = parseInt(csvP.PAC) || baseOvr;
-        stats.fin = parseInt(csvP.SHO) || baseOvr;
-        stats.pas = parseInt(csvP.PAS) || baseOvr;
-        stats.dri = parseInt(csvP.DRI) || baseOvr;
-        stats.def = parseInt(csvP.DEF) || baseOvr;
-        stats.fis = parseInt(csvP.PHY) || baseOvr;
-        stats.sta = parseInt(csvP.Stamina) || baseOvr;
-      } else {
-        const isGK = aptitudes.includes("GOL");
-        if (isGK) {
-           Object.assign(stats, { alc: baseOvr, seg: baseOvr, esp: baseOvr, ref: baseOvr, pos: baseOvr, vel: 45, sta: 90 });
-        } else {
-           Object.assign(stats, { vel: baseOvr, fin: baseOvr, pas: baseOvr, dri: baseOvr, def: baseOvr, fis: baseOvr, sta: baseOvr });
-        }
-      }
-      
-      Object.keys(stats).forEach(k => {
-        if (typeof stats[k] === "number") stats[k] = Math.max(10, Math.min(99, stats[k] + (Math.floor(Math.random() * 5) - 2)));
-      });
+      const footRaw = getRowField(csvP, "Preferred foot", "preferred_foot", "foot") || p.foot;
+      const foot =
+        footRaw && (String(footRaw).toLowerCase().includes("left") || String(footRaw).toLowerCase().includes("canhot"))
+          ? "Canhoto"
+          : "Destro";
+
+      const playstylesRaw = getRowField(csvP, "play style", "play_style", "playstyles") || "";
+      const playstyles = playstylesRaw
+        ? String(playstylesRaw)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : aptitudes.includes("GOL")
+          ? ["Goleiro Defensivo"]
+          : ["Meia Versátil"];
+
+      const ageVal = csvP
+        ? parseIntOrNull(getRowField(csvP, "Age", "age")) || p.age || 25
+        : p.age || 25;
 
       return {
-        id: Date.now() + index,
-        apiId: p.id,
-        number: number || (index + 1),
-        name: csvP ? csvP.Name : p.name,
+        id: index + 1,
+        apiId: p.apiId,
+        number: p.number || 0,
+        name: getRowField(csvP, "Name", "short_name", "name") || p.name,
         ovr: baseOvr,
         rating: baseOvr,
-        marketValue: 0, // Será calculado no dashboard/mercado se 0
-        transferStatus: "none",
-        status: index < 11 ? "titular" : "reserva",
         aptitude: aptitudes,
-        age: csvP ? (parseInt(csvP.Age) || p.age || 25) : (p.age || 25),
-        foot: csvP ? (csvP["Preferred foot"] === "Left" ? "Canhoto" : "Destro") : (Math.random() > 0.8 ? "Canhoto" : "Destro"),
-        nationality: csvP ? csvP.Nation : "N/A",
-        playstyles: csvP ? (csvP["play style"] ? csvP["play style"].split(",").map(s => s.trim()) : []) : [],
-        stats: stats,
-        detailedStats: generateDetailedFromCSV(csvP, baseOvr)
+        age: ageVal,
+        foot,
+        nationality: getRowField(csvP, "Nation", "nationality_name", "nationality") || p.nationality || "INT",
+        playstyles,
+        stats: buildPlayerStats(csvP, aptitudes, baseOvr),
+        detailedStats: buildCanonicalDetailedStats(csvP, baseOvr),
       };
     });
 
-    if (db) db.close();
+    const result = finalizeSquadOrdering(enriched);
+    result.source = usedSource;
     return result;
-
   } catch (error) {
-    if (typeof db !== 'undefined' && db) db.close();
     console.error("Erro no SquadSync:", error);
     throw error;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // ignore close failure
+      }
+    }
   }
 }
 
-function generateDetailedFromCSV(csvP, baseOvr) {
-  if (!csvP) return generateDefaultDetailedStats(baseOvr);
-
-  const d = {};
-  // Mapeamento direto dos nomes das colunas do CSV para o padrão do dashboard
-  d.acceleration = parseInt(csvP.Acceleration) || baseOvr;
-  d.sprintSpeed = parseInt(csvP["Sprint Speed"]) || baseOvr;
-  d.positioning = parseInt(csvP.Positioning) || baseOvr;
-  d.finishing = parseInt(csvP.Finishing) || baseOvr;
-  d.shotPower = parseInt(csvP["Shot Power"]) || baseOvr;
-  d.longShots = parseInt(csvP["Long Shots"]) || baseOvr;
-  d.volleys = parseInt(csvP.Volleys) || baseOvr;
-  d.penalties = parseInt(csvP.Penalties) || baseOvr;
-  d.vision = parseInt(csvP.Vision) || baseOvr;
-  d.crossing = parseInt(csvP.Crossing) || baseOvr;
-  d.fkAcc = parseInt(csvP["Free Kick Accuracy"]) || baseOvr;
-  d.shortPass = parseInt(csvP["Short Passing"]) || baseOvr;
-  d.longPass = parseInt(csvP["Long Passing"]) || baseOvr;
-  d.curve = parseInt(csvP.Curve) || baseOvr;
-  d.dribbling = parseInt(csvP.Dribbling) || baseOvr;
-  d.agility = parseInt(csvP.Agility) || baseOvr;
-  d.balance = parseInt(csvP.Balance) || baseOvr;
-  d.reactions = parseInt(csvP.Reactions) || baseOvr;
-  d.ballControl = parseInt(csvP["Ball Control"]) || baseOvr;
-  d.composure = parseInt(csvP.Composure) || baseOvr;
-  d.interceptions = parseInt(csvP.Interceptions) || baseOvr;
-  d.headingAcc = parseInt(csvP["Heading Accuracy"]) || baseOvr;
-  d.defAware = parseInt(csvP["Def Awareness"]) || baseOvr;
-  d.standTackle = parseInt(csvP["Standing Tackle"]) || baseOvr;
-  d.slideTackle = parseInt(csvP["Sliding Tackle"]) || baseOvr;
-  d.jumping = parseInt(csvP.Jumping) || baseOvr;
-  d.stamina = parseInt(csvP.Stamina) || baseOvr;
-  d.strength = parseInt(csvP.Strength) || baseOvr;
-  d.aggression = parseInt(csvP.Aggression) || baseOvr;
-
-  // Aplica a mesma variação de +-2 para detalhadas
-  Object.keys(d).forEach(k => {
-    d[k] = Math.max(10, Math.min(99, d[k] + (Math.floor(Math.random() * 5) - 2)));
-  });
-
-  return d;
-}
-
-function parseCSV(text) {
-  const lines = text.split("\n");
-  const headers = lines[0].split(",");
-  return lines.slice(1).map(line => {
-    const values = line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/); // Regex para lidar com vírgulas dentro de aspas
-    const obj = {};
-    headers.forEach((h, i) => obj[h.trim()] = values[i]?.replace(/"/g, "").trim());
-    return obj;
-  });
-}
-
-function findInCSV(players, name) {
-  if (!name) return null;
-  const searchName = name.toLowerCase();
-  // Busca exata primeiro
-  let found = players.find(p => p.Name && p.Name.toLowerCase() === searchName);
-  if (!found) {
-    // Busca parcial (se o nome da API estiver contido no CSV ou vice-versa)
-    found = players.find(p => p.Name && (p.Name.toLowerCase().includes(searchName) || searchName.includes(p.Name.toLowerCase())));
+/**
+ * Converte um arquivo JSON ou CSV importado localmente pelo usuário
+ * em uma lista normalizada de jogadores pronta para o FutDashboard.
+ */
+export function parseImportedSquadFile(text, fileName = "elenco.json", baseTeamOvr = 75) {
+  const raw = String(text || "").trim();
+  if (!raw) {
+    throw new Error("O arquivo selecionado está vazio.");
   }
-  return found;
-}
 
-function mapFIFAtoDash(fifaPos) {
-  const map = {
-    "ST": "CA", "CF": "SA", "RW": "PD", "LW": "PE",
-    "CAM": "MEI", "CM": "MC", "CDM": "VOL", "RM": "MD", "LM": "ME",
-    "RB": "LD", "LB": "LE", "CB": "ZE", "GK": "GOL", "RWB": "LD", "LWB": "LE"
-  };
-  return map[fifaPos] || "MC";
-}
+  const lowerName = String(fileName || "").toLowerCase();
+  const looksLikeJson = lowerName.endsWith(".json") || raw.startsWith("{") || raw.startsWith("[");
 
-function dbgToast(msg, color) {
-  // Dispara evento para o uiUtils.js mostrar o toast se disponível
-  const event = new CustomEvent("dbgToast", { detail: { msg, color } });
-  window.dispatchEvent(event);
-}
+  if (looksLikeJson) {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("Arquivo JSON inválido.");
+    }
 
-function mapPosition(apiPos) {
-  switch (apiPos) {
-    case "Goalkeeper": return "GOL";
-    case "Defender": return "ZE";
-    case "Midfielder": return "MC";
-    case "Attacker": return "CA";
-    default: return "MC";
+    const list = Array.isArray(parsed) ? parsed : parsed?.squad;
+    if (!Array.isArray(list) || list.length === 0) {
+      throw new Error("JSON sem lista válida de jogadores (esperado { squad: [...] } ou [...]).");
+    }
+
+    const normalized = list
+      .filter((p) => p && typeof p === "object" && p.name)
+      .map((p, idx) => {
+        const ovr = clampStat(p.ovr ?? p.rating ?? baseTeamOvr, baseTeamOvr);
+        const aptitudes = Array.isArray(p.aptitude) && p.aptitude.length > 0
+          ? p.aptitude.map((pos) => (pos === "GL" ? "GOL" : pos))
+          : ["MC"];
+        return normalizePlayer({
+          ...p,
+          id: p.id || idx + 1,
+          ovr,
+          rating: p.rating || ovr,
+          aptitude: aptitudes,
+          stats: p.stats || buildPlayerStats(null, aptitudes, ovr),
+          detailedStats: p.detailedStats || generateDefaultDetailedStats(ovr),
+        });
+      })
+      .filter(Boolean);
+
+    if (normalized.length === 0) {
+      throw new Error("Nenhum jogador válido encontrado no JSON.");
+    }
+    return normalized;
   }
-}
 
-function generateDefaultDetailedStats(ovr) {
-  const stats = {};
-  const fields = [
-    "acceleration", "sprintSpeed", "positioning", "finishing", "shotPower",
-    "longShots", "volleys", "penalties", "vision", "crossing", "freeKickAccuracy",
-    "shortPassing", "longPassing", "curve", "agility", "balance", "reactions",
-    "ballControl", "composure", "interceptions", "headingAccuracy", "defAwareness",
-    "standingTackle", "slidingTackle", "jumping", "strength", "aggression"
-  ];
-  fields.forEach(f => stats[f] = ovr);
-  return stats;
+  // Modo CSV (EA FC / SoFIFA / FutDashboard)
+  const rows = parseCSVText(raw);
+  if (rows.length === 0) {
+    throw new Error("Nenhuma linha de jogador encontrada no arquivo CSV.");
+  }
+
+  const mapped = rows
+    .map((row, idx) => {
+      const name = getRowField(row, "Name", "short_name", "name", "player_name", "known_as");
+      if (!name) return null;
+
+      const ovr = clampStat(
+        parseIntOrNull(getRowField(row, "OVR", "overall", "ovr")) ?? baseTeamOvr,
+        baseTeamOvr,
+      );
+      const rawPos =
+        getRowField(row, "Position", "player_positions", "positions", "position", "best_position") || "MC";
+      const altPos =
+        getRowField(row, "Alternative positions", "alternative_positions", "alt_positions") || "";
+
+      const primaryList = String(rawPos)
+        .split(",")
+        .map((s) => mapFIFAtoDash(s.trim()))
+        .filter(Boolean);
+      const altList = String(altPos)
+        .split(",")
+        .map((s) => mapFIFAtoDash(s.trim()))
+        .filter(Boolean);
+      const aptitudes = [...new Set([...primaryList, ...altList])];
+      if (aptitudes.length === 0) aptitudes.push("MC");
+
+      const footRaw = getRowField(row, "Preferred foot", "preferred_foot", "foot") || "Right";
+      const foot =
+        String(footRaw).toLowerCase().includes("left") ||
+        String(footRaw).toLowerCase().includes("canhot")
+          ? "Canhoto"
+          : "Destro";
+
+      const playstylesRaw = getRowField(row, "play style", "play_style", "playstyles") || "";
+      const playstyles = playstylesRaw
+        ? String(playstylesRaw)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+
+      return {
+        id: idx + 1,
+        number: parseIntOrNull(getRowField(row, "club_jersey_number", "jersey_number", "number")) || 0,
+        name,
+        ovr,
+        rating: ovr,
+        aptitude: aptitudes,
+        age: parseIntOrNull(getRowField(row, "Age", "age")) || 25,
+        foot,
+        nationality: getRowField(row, "Nation", "nationality_name", "nationality") || "INT",
+        playstyles,
+        stats: buildPlayerStats(row, aptitudes, ovr),
+        detailedStats: buildCanonicalDetailedStats(row, ovr),
+      };
+    })
+    .filter(Boolean);
+
+  if (mapped.length === 0) {
+    throw new Error("Não foi possível mapear jogadores do CSV. Verifique as colunas (Name/short_name, OVR/overall, Position).");
+  }
+
+  return finalizeSquadOrdering(mapped);
 }

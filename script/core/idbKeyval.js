@@ -1,4 +1,4 @@
-/* idb-keyval v6.0.3 (UMD build) */
+/* idb-keyval wrapper with transaction-complete durability and connection recovery */
 (function (global, factory) {
   typeof exports === "object" && typeof module !== "undefined"
     ? factory(exports)
@@ -16,15 +16,48 @@
       request.onabort = request.onerror = () => reject(request.error);
     });
   }
+
   function createStore(dbName, storeName) {
-    const dbp = indexedDB.open(dbName);
-    dbp.onupgradeneeded = () => dbp.result.createObjectStore(storeName);
-    const requestPromise = promisifyRequest(dbp);
-    return (callback) =>
-      requestPromise.then((db) =>
-        callback(db.transaction(storeName, "readwrite").objectStore(storeName)),
-      );
+    let dbPromise = null;
+
+    function openDB() {
+      if (dbPromise) return dbPromise;
+      const dbp = indexedDB.open(dbName);
+      dbp.onupgradeneeded = () => {
+        if (!dbp.result.objectStoreNames.contains(storeName)) {
+          dbp.result.createObjectStore(storeName);
+        }
+      };
+      dbPromise = promisifyRequest(dbp)
+        .then((db) => {
+          db.onversionchange = () => {
+            db.close();
+            dbPromise = null;
+          };
+          db.onclose = () => {
+            dbPromise = null;
+          };
+          return db;
+        })
+        .catch((err) => {
+          dbPromise = null;
+          throw err;
+        });
+      return dbPromise;
+    }
+
+    return (txMode, callback) => {
+      if (typeof txMode === "function") {
+        callback = txMode;
+        txMode = "readwrite";
+      }
+      return openDB().then((db) => {
+        const tx = db.transaction(storeName, txMode);
+        return callback(tx.objectStore(storeName), tx);
+      });
+    };
   }
+
   let defaultGetStore;
   function getDefaultStore() {
     if (!defaultGetStore) {
@@ -32,20 +65,34 @@
     }
     return defaultGetStore;
   }
+
   function get(key, store = getDefaultStore()) {
-    return store((s) => promisifyRequest(s.get(key)));
+    return store("readonly", (s) => promisifyRequest(s.get(key)));
   }
+
   function set(key, value, store = getDefaultStore()) {
-    return store((s) => promisifyRequest(s.put(value, key)));
+    return store("readwrite", (s, tx) => {
+      s.put(value, key);
+      return promisifyRequest(tx);
+    });
   }
+
   function del(key, store = getDefaultStore()) {
-    return store((s) => promisifyRequest(s.delete(key)));
+    return store("readwrite", (s, tx) => {
+      s.delete(key);
+      return promisifyRequest(tx);
+    });
   }
+
   function clear(store = getDefaultStore()) {
-    return store((s) => promisifyRequest(s.clear()));
+    return store("readwrite", (s, tx) => {
+      s.clear();
+      return promisifyRequest(tx);
+    });
   }
+
   function keys(store = getDefaultStore()) {
-    return store((s) => promisifyRequest(s.getAllKeys()));
+    return store("readonly", (s) => promisifyRequest(s.getAllKeys()));
   }
 
   exports.clear = clear;

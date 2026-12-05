@@ -7,6 +7,10 @@ import {
   parseGameDate,
   toGameDateStr,
   formatGameDateShort,
+  escapeHtml,
+  isGoalkeeper,
+  normalizePlayer,
+  normalizeStr,
 } from "./appUtils.js";
 import { dbgToast } from "../ui/uiUtils.js";
 
@@ -69,6 +73,7 @@ export function expandAptitudes(originalAptitudes) {
 
 export async function archiveNews(newsId) {
   const coach = await Storage.getCoachInfo();
+  if (!coach) return;
   if (!coach.archivedNews) coach.archivedNews = [];
   if (!coach.archivedNews.includes(newsId)) {
     coach.archivedNews.push(newsId);
@@ -78,6 +83,7 @@ export async function archiveNews(newsId) {
 
 export async function unarchiveNews(newsId) {
   const coach = await Storage.getCoachInfo();
+  if (!coach) return;
   if (coach.archivedNews) {
     coach.archivedNews = coach.archivedNews.filter(id => id !== newsId);
     await Storage.saveCoachInfo(coach);
@@ -87,12 +93,19 @@ export async function unarchiveNews(newsId) {
 export function healSquad() {
   let updated = false;
   squad.forEach((p) => {
+    if (!p) return;
     if (
       p.matchStatus === "injury" ||
       p.matchStatus === "red" ||
       p.matchStatus === "yellow"
     ) {
       p.matchStatus = "normal";
+      delete p.suspensionGames;
+      delete p.injuryGames;
+      updated = true;
+    }
+    if (p.yellowCards) {
+      p.yellowCards = 0;
       updated = true;
     }
     if (p.fitness !== undefined && p.fitness < 100) {
@@ -147,22 +160,76 @@ export async function registerMatchResult(
   await Storage.saveMatchHistory(matchHistory);
 }
 
+export function syncPlayerOvrFromForm(p) {
+  if (!p) return;
+  const base = Number(p.baseOvr ?? p.ovr ?? p.rating) || 75;
+  p.baseOvr = base;
+  p.ovr = Math.round(base);
+  const formBonus = (p.form || 0) * 1.5;
+  p.rating = Math.min(99.9, Math.max(1, Math.round((base + formBonus) * 10) / 10));
+}
+
+export function applyStatDeltaToOvr(p, prevCalc, nextCalc) {
+  if (!p) return;
+  const base = Number(p.baseOvr ?? p.ovr ?? p.rating) || 75;
+  const delta = Number.isFinite(nextCalc - prevCalc) ? nextCalc - prevCalc : 0;
+  p.baseOvr = Math.min(99, Math.max(40, base + delta));
+  syncPlayerOvrFromForm(p);
+}
+
+function replaceUnavailableStarter(unavailablePlayer) {
+  const idx = squad.indexOf(unavailablePlayer);
+  if (idx === -1 || idx >= 11) return;
+  const pos = unavailablePlayer.aptitude?.[0];
+  const candidates = squad
+    .map((p, i) => ({ p, i }))
+    .filter(
+      ({ p, i }) =>
+        i >= 11 &&
+        p &&
+        p.matchStatus !== "red" &&
+        p.matchStatus !== "injury",
+    );
+  if (candidates.length === 0) return;
+
+  const samePos = candidates.find(({ p }) => p.aptitude?.[0] === pos);
+  const altPos = candidates.find(({ p }) => pos && p.aptitude?.includes(pos));
+  const best =
+    samePos ||
+    altPos ||
+    [...candidates].sort((a, b) => (b.p.ovr ?? 0) - (a.p.ovr ?? 0))[0];
+
+  if (best) {
+    unavailablePlayer.status = "reserva";
+    best.p.status = "titular";
+    [squad[idx], squad[best.i]] = [squad[best.i], squad[idx]];
+  }
+}
+
 export async function applyMatchResults(
-  playerRatings,
-  scorersIds,
-  assistsIds,
-  cards,
-  injuriesList,
-  tacklesIds,
-  playersFitness,
+  playerRatings = {},
+  scorersIds = [],
+  assistsIds = [],
+  cards = [],
+  injuriesList = [],
+  tacklesIds = [],
+  playersFitness = {},
   compType = "league",
 ) {
   let updated = false;
-  const squadMap = new Map(squad.map(p => [p.id, p]));
+  const safeRatings = playerRatings || {};
+  const safeScorers = Array.isArray(scorersIds) ? scorersIds : [];
+  const safeAssists = Array.isArray(assistsIds) ? assistsIds : [];
+  const safeCards = Array.isArray(cards) ? cards : [];
+  const safeInjuries = Array.isArray(injuriesList) ? injuriesList : [];
+  const safeTackles = Array.isArray(tacklesIds) ? tacklesIds : [];
+  const safeFitness = playersFitness || {};
+
+  const validSquad = squad.filter(Boolean);
+  const squadMap = new Map(validSquad.map((p) => [p.id, p]));
 
   // Cumprimento de suspensões e recuperação de lesões de jogos anteriores.
-  // Antes o jogador ficava suspenso/lesionado para sempre (até usar "curar elenco").
-  squad.forEach((p) => {
+  validSquad.forEach((p) => {
     if (p.matchStatus === "red" || p.matchStatus === "injury") {
       const key = p.matchStatus === "red" ? "suspensionGames" : "injuryGames";
       const left = (p[key] ?? 1) - 1;
@@ -175,7 +242,7 @@ export async function applyMatchResults(
     }
   });
 
-  squad.forEach((p) => {
+  validSquad.forEach((p) => {
     if (!p.compStats) p.compStats = {};
     if (!p.compStats[compType]) {
       p.compStats[compType] = {
@@ -188,22 +255,19 @@ export async function applyMatchResults(
     }
 
     // Atualiza a energia
-    let currentFit = p.fitness !== undefined ? p.fitness : 100;
-    if (playersFitness && playersFitness[p.id] !== undefined) {
-      currentFit = playersFitness[p.id];
+    let currentFit = Number.isFinite(Number(p.fitness)) ? Number(p.fitness) : 100;
+    if (Number.isFinite(Number(safeFitness[p.id]))) {
+      currentFit = Number(safeFitness[p.id]);
     }
-    // Uma semana se passa entre os jogos: quem jogou recupera parte do
-    // desgaste, quem ficou de fora recupera bem mais.
-    const played = playersFitness && playersFitness[p.id] !== undefined &&
-      playerRatings && playerRatings[p.id] !== undefined;
-    p.fitness = Math.min(100, Math.round(currentFit + (played ? 25 : 35)));
+    const played =
+      Number.isFinite(Number(safeFitness[p.id])) &&
+      safeRatings[p.id] !== undefined;
+    p.fitness = Math.min(100, Math.max(0, Math.round(currentFit + (played ? 25 : 35))));
     updated = true;
 
-    // Atualiza a forma/moral e recalcula OVR
-    if (playerRatings && playerRatings[p.id] !== undefined) {
-      // Notas são na escala 0-10. Proteção contra a escala antiga (30-100),
-      // que fazia todo jogador ganhar forma máxima depois de 2 jogos.
-      let matchRating = playerRatings[p.id];
+    // Atualiza a forma/moral preservando o baseOvr real do jogador
+    if (safeRatings[p.id] !== undefined) {
+      let matchRating = Number(safeRatings[p.id]);
       if (matchRating > 10) matchRating = matchRating / 10;
       matchRating = Math.round(matchRating * 10) / 10;
 
@@ -216,30 +280,23 @@ export async function applyMatchResults(
       p.sumRatings = (p.sumRatings || 0) + matchRating;
       p.avgRating = p.sumRatings / p.matchesPlayed;
 
-      // Stats da Competição
       p.compStats[compType].matches++;
       p.compStats[compType].sumRatings += matchRating;
 
-      let currentForm = p.form !== undefined ? p.form : 0;
+      let currentForm = Number.isFinite(Number(p.form)) ? Number(p.form) : 0;
       if (matchRating >= 8.0)
         currentForm = Math.min(2, currentForm + 1);
       else if (matchRating <= 5.5)
         currentForm = Math.max(-2, currentForm - 1);
       else if (currentForm !== 0)
-        currentForm += currentForm > 0 ? -1 : 1; // Forma volta ao normal aos poucos
+        currentForm += currentForm > 0 ? -1 : 1;
 
       p.form = currentForm;
-      const isGK = p.aptitude && p.aptitude[0] === "GOL";
-      p.rating = calculateOVR(
-        p.stats,
-        p.form,
-        isGK,
-        p.aptitude ? p.aptitude[0] : null,
-      );
+      syncPlayerOvrFromForm(p);
     }
   });
 
-  scorersIds.forEach((id) => {
+  safeScorers.forEach((id) => {
     let p = squadMap.get(id);
     if (p) {
       p.goals = (p.goals || 0) + 1;
@@ -248,7 +305,7 @@ export async function applyMatchResults(
     }
   });
 
-  assistsIds.forEach((id) => {
+  safeAssists.forEach((id) => {
     let p = squadMap.get(id);
     if (p) {
       p.assists = (p.assists || 0) + 1;
@@ -257,37 +314,37 @@ export async function applyMatchResults(
     }
   });
 
-  cards.forEach((c) => {
+  safeCards.forEach((c) => {
     let p = squadMap.get(c.id);
     if (p) {
       if (c.type === "red") {
         p.matchStatus = "red";
-        p.status = "reserva";
         p.suspensionGames = 1;
+        replaceUnavailableStarter(p);
       } else if (c.type === "yellow") {
         p.yellowCards = (p.yellowCards || 0) + 1;
         if (p.yellowCards >= 3) {
           p.matchStatus = "red";
-          p.status = "reserva";
           p.suspensionGames = 1;
           p.yellowCards = 0;
+          replaceUnavailableStarter(p);
         }
       }
       updated = true;
     }
   });
 
-  injuriesList.forEach((inj) => {
+  safeInjuries.forEach((inj) => {
     let p = squadMap.get(inj.id);
     if (p) {
       p.matchStatus = "injury";
-      p.status = "reserva";
       p.injuryGames = 1 + Math.floor(Math.random() * 3);
+      replaceUnavailableStarter(p);
       updated = true;
     }
   });
 
-  tacklesIds.forEach((id) => {
+  safeTackles.forEach((id) => {
     let p = squadMap.get(id);
     if (p) {
       p.tackles = (p.tackles || 0) + 1;
@@ -305,14 +362,14 @@ export async function applyMatchResults(
       d.setDate(d.getDate() + 7);
       const newMonth = d.getMonth();
       coach.currentDate = toGameDateStr(d);
-      
+
       // Reset da sessão semanal de treinamento
       coach.trainingUsed = false;
 
       // Se mudou o mês, reduz tempo de contrato de todos os jogadores
       if (oldMonth !== newMonth) {
-        squad.forEach((p) => {
-          if (p.contractMonths === undefined) p.contractMonths = 24; 
+        validSquad.forEach((p) => {
+          if (p.contractMonths === undefined) p.contractMonths = 24;
           if (p.contractMonths > 0) p.contractMonths--;
         });
       }
@@ -320,25 +377,43 @@ export async function applyMatchResults(
       // Se a janela estiver aberta, chance de propostas para jogadores listados
       if (isTransferWindowOpen(coach.currentDate, coach.calendarType || "eu")) {
         if (!coach.proposals) coach.proposals = [];
-        const listedPlayers = squad.filter(p => p.transferStatus && p.transferStatus !== "none");
+        const listedPlayers = validSquad.filter(
+          (p) => p.transferStatus && p.transferStatus !== "none",
+        );
+        const myTeamNorm = normalizeStr(coach.teamName || "");
+        const buyerClubs = [
+          "Real Madrid",
+          "Chelsea",
+          "Manchester City",
+          "Flamengo",
+          "Palmeiras",
+          "Al-Hilal",
+          "Juventus",
+          "PSG",
+          "Bayern",
+          "Liverpool",
+        ].filter((c) => normalizeStr(c) !== myTeamNorm);
 
-        listedPlayers.forEach(p => {
-          if (Math.random() < 0.3) {
-            const buyerClubs = ["Real Madrid", "Chelsea", "Manchester City", "Flamengo", "Palmeiras", "Al-Hilal", "Juventus", "PSG", "Bayern", "Liverpool"];
+        listedPlayers.forEach((p, idx) => {
+          if (buyerClubs.length > 0 && Math.random() < 0.3) {
             const club = buyerClubs[Math.floor(Math.random() * buyerClubs.length)];
             const type = p.transferStatus === "transfer" ? "Compra" : "Empréstimo";
             const variance = 0.9 + Math.random() * 0.2;
-            const offerValue = Math.round(getPlayerMarketValue(p) * variance);
+            const mv = getPlayerMarketValue(p);
+            const offerValue =
+              type === "Empréstimo"
+                ? Math.round(mv * (0.15 + Math.random() * 0.1) * variance)
+                : Math.round(mv * variance);
 
-            if (!coach.proposals.some(pr => pr.playerId === p.id && pr.from === club)) {
+            if (!coach.proposals.some((pr) => pr.playerId === p.id && pr.from === club)) {
               coach.proposals.push({
-                id: Date.now() + Math.floor(Math.random() * 1000),
+                id: Date.now() + idx * 1000 + Math.floor(Math.random() * 1000),
                 playerId: p.id,
                 playerName: p.name,
                 from: club,
                 value: offerValue,
                 type: type,
-                date: coach.currentDate
+                date: coach.currentDate,
               });
             }
           }
@@ -346,32 +421,32 @@ export async function applyMatchResults(
       }
       await Storage.saveCoachInfo(coach);
     }
-    saveToLocal();
+    await saveToLocal();
   }
 }
 
 export function calculateOVR(stats, form = 0, isGK = false, position = null) {
-  if (!stats) return 5.0;
+  if (!stats) return 50;
 
   let avg;
-  if (isGK || position === "GOL") {
-    const alc = stats.alc || stats.div || stats.sal || 70; 
-    const seg = stats.seg || stats.han || stats.man || 70; 
-    const esp = stats.esp || stats.par || stats.rep || 70; 
-    const ref = stats.ref || 70; 
-    const pos = stats.pos || 70; 
-    const vel = stats.vel || stats.spd || 40;
-    const sta = stats.sta || stats.stm || 50;
+  if (isGK || position === "GOL" || position === "GL") {
+    const alc = stats.alc ?? stats.div ?? stats.sal ?? 70;
+    const seg = stats.seg ?? stats.han ?? stats.man ?? 70;
+    const esp = stats.esp ?? stats.par ?? stats.rep ?? 70;
+    const ref = stats.ref ?? 70;
+    const pos = stats.pos ?? 70;
+    const vel = stats.vel ?? stats.spd ?? 40;
+    const sta = stats.sta ?? stats.stm ?? 50;
 
     avg = ref * 0.3 + pos * 0.25 + alc * 0.2 + seg * 0.15 + ((esp + vel + sta) / 3) * 0.1;
   } else {
-    const vel = stats.vel || stats.pac || stats.spd || 50;
-    const fin = stats.fin || stats.sho || stats.atk || 50;
-    const pas = stats.pas || 50;
-    const dri = stats.dri || stats.atk || 50;
-    const def = stats.def || 50;
-    const fis = stats.fis || stats.phy || stats.str || 50;
-    const sta = stats.sta || stats.stm || 50;
+    const vel = stats.vel ?? stats.pac ?? stats.spd ?? 50;
+    const fin = stats.fin ?? stats.sho ?? stats.atk ?? 50;
+    const pas = stats.pas ?? 50;
+    const dri = stats.dri ?? stats.atk ?? 50;
+    const def = stats.def ?? 50;
+    const fis = stats.fis ?? stats.phy ?? stats.str ?? 50;
+    const sta = stats.sta ?? stats.stm ?? 50;
 
     if (position === "ZE" || position === "ZD") {
       avg = def * 0.4 + fis * 0.25 + pas * 0.15 + vel * 0.1 + sta * 0.1;
@@ -401,7 +476,7 @@ export function calculateOVR(stats, form = 0, isGK = false, position = null) {
 }
 
 export function updatePlayerData(playerId, newData) {
-  const p = squad.find((x) => x.id === playerId);
+  const p = squad.find((x) => x && x.id === playerId);
   if (p) {
     Object.assign(p, newData);
     saveToLocal();
@@ -409,40 +484,55 @@ export function updatePlayerData(playerId, newData) {
 }
 
 export function performSwap(id1, id2) {
-  const idx1 = squad.findIndex((p) => p.id === id1);
-  const idx2 = squad.findIndex((p) => p.id === id2);
+  const idx1 = squad.findIndex((p) => p && p.id === id1);
+  const idx2 = squad.findIndex((p) => p && p.id === id2);
   if (idx1 !== -1 && idx2 !== -1) {
-    const temp = squad[idx1].status;
-    squad[idx1].status = squad[idx2].status;
-    squad[idx2].status = temp;
+    squad[idx1].status = idx2 < 11 ? "titular" : "reserva";
+    squad[idx2].status = idx1 < 11 ? "titular" : "reserva";
     [squad[idx1], squad[idx2]] = [squad[idx2], squad[idx1]];
     saveToLocal();
   }
 }
 
 export function saveToLocal() {
-  Storage.saveSquad(squad.squad || squad);
+  return Storage.saveSquad(squad.squad || squad);
+}
+
+export function saveTacticsToLocal() {
+  return Storage.saveTactics(formations);
 }
 
 export async function initSystem(initialSquad) {
   dbgToast("📂 Carregando dados do save...", "#333");
   try {
+    Object.keys(matchInfo).forEach((k) => delete matchInfo[k]);
+    activePlayerId = null;
+
     const saved = await Storage.getSquad();
+    let rawSquad = [];
     if (saved) {
       if (!Array.isArray(saved) && saved.squad) {
-        squad = saved.squad;
+        rawSquad = saved.squad;
       } else {
-        squad = Array.isArray(saved) ? saved : [];
+        rawSquad = Array.isArray(saved) ? saved : [];
       }
+      squad = rawSquad.filter(Boolean).map(normalizePlayer);
+      squad.forEach((p, idx) => {
+        p.status = idx < 11 ? "titular" : "reserva";
+      });
       console.log(`[Core] Elenco carregado do Storage: ${squad.length} jogadores.`);
     } else {
       if (initialSquad && !Array.isArray(initialSquad) && initialSquad.squad) {
-        squad = initialSquad.squad;
+        rawSquad = initialSquad.squad;
       } else {
-        squad = Array.isArray(initialSquad) ? initialSquad : [];
+        rawSquad = Array.isArray(initialSquad) ? initialSquad : [];
       }
+      squad = rawSquad.filter(Boolean).map(normalizePlayer);
+      squad.forEach((p, idx) => {
+        p.status = idx < 11 ? "titular" : "reserva";
+      });
       console.log(`[Core] Novo elenco inicializado: ${squad.length} jogadores.`);
-      saveToLocal();
+      await saveToLocal();
     }
 
     const coach = await Storage.getCoachInfo();
@@ -458,19 +548,19 @@ export async function initSystem(initialSquad) {
     const savedHistory = await Storage.getMatchHistory();
     matchHistory = Array.isArray(savedHistory) ? savedHistory : [];
 
-    const savedFormations = await Storage.getTactics();
-    if (savedFormations) {
-      formations = savedFormations;
-    }
-
     const res = await fetch("data/tactics.json");
     if (res.ok) {
       defaultFormations = await res.json();
-      if (!Object.keys(formations).length) {
-        formations = JSON.parse(JSON.stringify(defaultFormations));
-      }
     }
-    
+    const savedFormations = await Storage.getTactics();
+    if (savedFormations && Object.keys(savedFormations).length > 0) {
+      formations = savedFormations;
+    } else if (Object.keys(defaultFormations).length > 0) {
+      formations = JSON.parse(JSON.stringify(defaultFormations));
+    } else {
+      formations = {};
+    }
+
     dbgToast("✅ Sistema pronto!", "#1a5c2a");
     return true;
   } catch (err) {
@@ -496,6 +586,10 @@ export async function downloadJSON() {
     matchHistory,
     coach: await Storage.getCoachInfo(),
     league: await Storage.getLeagueData(),
+    seasonHistory: await Storage.getSeasonHistory(),
+    currentTeamFile: await Storage.getCurrentTeamFile(),
+    currentFormation: await Storage.getCurrentFormation(),
+    inboxMessages: await Storage.getInbox(),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], {
     type: "application/json",
@@ -505,37 +599,45 @@ export async function downloadJSON() {
   a.href = url;
   a.download = `fut_dashboard_save_${Date.now()}.json`;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function advanceSeason() {
+export async function advanceSeason({ showModal = true } = {}) {
   const evolutionLog = [];
-  for (const p of squad) {
-    p.age = (p.age || 25) + 1;
-    const isGK = p.aptitude && p.aptitude[0] === "GOL";
+  for (const p of squad.filter(Boolean)) {
+    const prevAge = p.age || 25;
+    p.age = prevAge + 1;
+    const isGK = isGoalkeeper(p);
+    const pos = p.aptitude?.[0] || null;
     const stats = p.stats;
-    const oldRating = p.rating || 75;
+    const oldRating = Number(p.ovr ?? p.baseOvr ?? p.rating) || 75;
 
-    for (const s in stats) {
-      let change = 0;
-      if (p.age <= 23) change = Math.floor(Math.random() * 4); 
-      else if (p.age <= 28) change = Math.floor(Math.random() * 2); 
-      else if (p.age >= 33) change = -Math.floor(Math.random() * 3); 
+    if (stats) {
+      const beforeCalc = calculateOVR(stats, 0, isGK, pos);
+      for (const s in stats) {
+        let change = 0;
+        if (prevAge <= 23) change = Math.floor(Math.random() * 4);
+        else if (prevAge <= 28) change = Math.floor(Math.random() * 2);
+        else if (prevAge >= 33) change = -Math.floor(Math.random() * 3);
 
-      stats[s] = Math.min(99, Math.max(1, stats[s] + change));
+        stats[s] = Math.min(99, Math.max(1, stats[s] + change));
+      }
+      const afterCalc = calculateOVR(stats, 0, isGK, pos);
+      applyStatDeltaToOvr(p, beforeCalc, afterCalc);
     }
 
-    p.rating = calculateOVR(stats, 0, isGK, p.aptitude ? p.aptitude[0] : null);
-    p.marketValue = calculateMarketValue(p.rating, p.age);
+    p.marketValue = calculateMarketValue(p.ovr ?? p.rating, p.age);
 
-    const diff = (p.rating - oldRating).toFixed(1);
-    if (Math.abs(diff) > 0.1) {
-      if (diff > 0)
+    const diffNum = Number(((p.ovr ?? p.rating) - oldRating).toFixed(1));
+    const safeName = escapeHtml(p.name);
+    if (Math.abs(diffNum) > 0.1) {
+      if (diffNum > 0)
         evolutionLog.push(
-          `📈 <span style="color: var(--accent);">Evoluiu:</span> <strong>${p.name}</strong> (+${diff}).`,
+          `📈 <span style="color: var(--accent);">Evoluiu:</span> <strong>${safeName}</strong> (+${diffNum}).`,
         );
-      else if (diff < 0)
+      else
         evolutionLog.push(
-          `📉 <span style="color: var(--danger);">Declinou:</span> <strong>${p.name}</strong> (${diff}).`,
+          `📉 <span style="color: var(--danger);">Declinou:</span> <strong>${safeName}</strong> (${diffNum}).`,
         );
     }
 
@@ -548,19 +650,28 @@ export async function advanceSeason() {
     p.fitness = 100;
     p.form = 0;
     p.tackles = 0;
+    p.compStats = {};
+    p.ratingHistory = [];
+    p.lastMatchRating = null;
+    p.matchStatus = "normal";
+    delete p.suspensionGames;
+    delete p.injuryGames;
+    syncPlayerOvrFromForm(p);
   }
-  saveToLocal();
+  await saveToLocal();
 
-  const reportHtml = `
-    <div style="text-align: center; margin-bottom: 15px;">
-        <h3 style="color: var(--accent); margin: 0 0 5px 0;">Fim de Temporada!</h3>
-        <p style="font-size: 1rem; color: #aaa; margin: 0;">Relatório de Desempenho e Evolução</p>
-    </div>
-    <div style="max-height: 350px; overflow-y: auto; text-align: left; background: #1a1a1a; padding: 15px; border-radius: 8px; font-size: 0.9rem;">
-        ${evolutionLog.length > 0 ? evolutionLog.map((l) => `<div style="margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid #333;">${l}</div>`).join("") : "<div style='text-align: center; color: #888;'>Nenhum jogador teve alterações significativas de atributos nesta temporada.</div>"}
-    </div>
-  `;
-  await showCustomModal(reportHtml, "alert", "btn-primary");
+  if (showModal) {
+    const reportHtml = `
+      <div style="text-align: center; margin-bottom: 15px;">
+          <h3 style="color: var(--accent); margin: 0 0 5px 0;">Fim de Temporada!</h3>
+          <p style="font-size: 1rem; color: #aaa; margin: 0;">Relatório de Desempenho e Evolução</p>
+      </div>
+      <div style="max-height: 350px; overflow-y: auto; text-align: left; background: #1a1a1a; padding: 15px; border-radius: 8px; font-size: 0.9rem;">
+          ${evolutionLog.length > 0 ? evolutionLog.map((l) => `<div style="margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid #333;">${l}</div>`).join("") : "<div style='text-align: center; color: #888;'>Nenhum jogador teve alterações significativas de atributos nesta temporada.</div>"}
+      </div>
+    `;
+    await showCustomModal(reportHtml, "alert", "btn-primary");
+  }
 
   return evolutionLog;
 }
@@ -572,24 +683,28 @@ export async function advanceSeason() {
  */
 export function ensureCaptain(players = null) {
   if (!players) {
-    if (squad.length > 0 && !squad.some((p) => p.captain)) {
-      squad[0].captain = true;
+    const valid = squad.filter(Boolean);
+    if (valid.length > 0 && !valid.some((p) => p.captain)) {
+      valid[0].captain = true;
     }
     return null;
   }
-  const onPitch = players.filter((p) => !p.isExpelled && !p.substitutedOut);
+  const onPitch = players.filter((p) => p && !p.isExpelled && !p.substitutedOut);
   if (onPitch.length === 0 || onPitch.some((p) => p.captain)) return null;
   const newCap = [...onPitch].sort(
-    (a, b) => (b.ovr || 0) - (a.ovr || 0),
+    (a, b) => (b.ovr || b.rating || 0) - (a.ovr || a.rating || 0),
   )[0];
   newCap.captain = true;
   return newCap;
 }
 
 export function removePlayer(playerId) {
-  const index = squad.findIndex((p) => p.id === playerId);
+  const index = squad.findIndex((p) => p && p.id === playerId);
   if (index !== -1) {
     squad.splice(index, 1);
+    if (index < 11 && squad[10]) {
+      squad[10].status = "titular";
+    }
     saveToLocal();
     return true;
   }

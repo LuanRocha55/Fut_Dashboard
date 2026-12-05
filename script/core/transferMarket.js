@@ -9,15 +9,16 @@ import {
   isTransferWindowOpen,
   getPlayerMarketValue,
   getTransferWindowMonthsLabel,
+  normalizeStr,
+  escapeHtml,
 } from "../core/appUtils.js";
-import { normalizeStr } from "../core/appUtils.js";
 
 let teamsListCache = [];
 
 let _marketInitialized = false;
 export async function initTransferMarket() {
   if (_marketInitialized) return;
-  _marketInitialized = true;
+
   const leagueSelect = document.getElementById("transferLeagueSelect");
   const teamSelect = document.getElementById("transferTeamSelect");
   const searchBtn = document.getElementById("transferSearchBtn");
@@ -27,6 +28,7 @@ export async function initTransferMarket() {
 
   teamsListCache = await Storage.getTeamsList();
   if (!teamsListCache.length) return;
+  _marketInitialized = true;
 
   const leagues = [
     ...new Set(teamsListCache.map((t) => t.league || "Outros")),
@@ -48,7 +50,7 @@ export async function initTransferMarket() {
       return;
     }
     const teamsInLeague = teamsListCache
-      .filter((t) => t.league === lg)
+      .filter((t) => (t.league || "Outros") === lg)
       .sort((a, b) => a.name.localeCompare(b.name));
     teamSelect.innerHTML = '<option value="">-- Selecione o Clube --</option>';
     teamsInLeague.forEach((t) => {
@@ -97,15 +99,12 @@ export async function initTransferMarket() {
         return;
       }
       const signed = new Set(coachNow.signedPlayers || []);
-      // Exclui jogadores que você já contratou deste clube (antes dava para
-      // contratar o mesmo atleta várias vezes)
       const oppSquad = (teamData.fullSquad || teamData.squad || []).filter(
-        (p) => !signed.has(`${file}#${p.id}`),
+        (p) => p && !signed.has(`${file}#${p.id}`),
       );
 
       resultsList.innerHTML = "";
 
-      // Mapear os jogadores primeiro para evitar recálculos constantes de OVR e Preço
       const processedSquad = oppSquad.map((p) => {
         const isGK = p.aptitude?.[0] === "GOL" || p.aptitude?.[0] === "GL";
         const calcOvr =
@@ -120,7 +119,6 @@ export async function initTransferMarket() {
         };
       });
 
-      // Aplicar Filtros e Ordenação Otimizada
       const filtered = processedSquad.filter((p) => {
         const matchName = searchTerm
           ? normalizeStr(p.name).includes(searchTerm)
@@ -130,7 +128,8 @@ export async function initTransferMarket() {
         let matchPos = true;
         if (posFilter) {
           const pPos = p.aptitude?.[0] || "";
-          if (posFilter === "GL") matchPos = pPos === "GL" || pPos === "GOL";
+          if (posFilter === "GL" || posFilter === "GOL")
+            matchPos = pPos === "GL" || pPos === "GOL";
           else if (posFilter === "ZE")
             matchPos = ["ZE", "ZD", "LE", "LD"].includes(pPos);
           else if (posFilter === "VOL")
@@ -154,7 +153,7 @@ export async function initTransferMarket() {
           const ovr = p.computedOvr;
           const ovrColor = getRatingColor(ovr);
           const marketValue = p.computedMarketValue;
-          p.marketValue = marketValue; // Salva o valor real no objeto para negociação
+          p.marketValue = marketValue;
 
           const card = document.createElement("div");
           card.style.cssText =
@@ -169,55 +168,57 @@ export async function initTransferMarket() {
             card.style.background = "#151515";
           };
 
+          const safeName = escapeHtml(p.name);
+          const safePos = escapeHtml(p.aptitude?.[0] || "?");
+          const safeFoot = escapeHtml(p.foot || "?");
+
           card.innerHTML = `
           <div style="display: flex; align-items: center; gap: 15px;">
             <div style="position: relative;">
               <div style="background: ${ovrColor}; color: #000; padding: 10px; border-radius: 10px; font-weight: 900; font-size: 1.3rem; min-width: 50px; text-align: center; box-shadow: 0 4px 10px rgba(0,0,0,0.3);">${(ovr || 0).toFixed(0)}</div>
-              <div style="position: absolute; bottom: -5px; right: -5px; background: #000; border-radius: 50%; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; font-size: 10px; border: 1px solid #333;">${p.aptitude?.[0] || "?"}</div>
+              <div style="position: absolute; bottom: -5px; right: -5px; background: #000; border-radius: 50%; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; font-size: 10px; border: 1px solid #333;">${safePos}</div>
             </div>
             <div>
-              <div style="font-weight: bold; color: #fff; font-size: 1.15rem; display: flex; align-items: center; gap: 8px;">${getFlag(p.nationality)} ${p.name}</div>
+              <div style="font-weight: bold; color: #fff; font-size: 1.15rem; display: flex; align-items: center; gap: 8px;">${getFlag(p.nationality)} ${safeName}</div>
               <div style="font-size: 0.85rem; color: #666; margin-top: 4px; display: flex; gap: 10px;">
-                <span>Idade: <b style="color:#aaa;">${p.age || 25}</b></span>
-                <span>Pé: <b style="color:#aaa;">${p.foot || "?"}</b></span>
+                <span>Idade: <b style="color:#aaa;">${parseInt(p.age, 10) || 25}</b></span>
+                <span>Pé: <b style="color:#aaa;">${safeFoot}</b></span>
                 <span style="color:var(--accent); font-weight:bold;">${formatMoney(marketValue)}</span>
               </div>
             </div>
           </div>
-          <button class="buy-btn btn-primary" style="width: auto; padding: 10px 20px; border-radius: 8px; font-weight: bold;" data-player='${JSON.stringify(p).replace(/'/g, "&#39;")}'>CONTRATAR</button>
+          <button class="buy-btn btn-primary" style="width: auto; padding: 10px 20px; border-radius: 8px; font-weight: bold;">CONTRATAR</button>
         `;
-          resultsList.appendChild(card);
-        });
 
-      document.querySelectorAll(".buy-btn").forEach((btn) => {
-        btn.onclick = async (e) => {
-          const pData = JSON.parse(
-            e.currentTarget.dataset.player.replace(/&#39;/g, "'"),
-          );
-          const coach = (await Storage.getCoachInfo()) || {};
-          const calType = coach.calendarType || "eu";
+          const buyBtn = card.querySelector(".buy-btn");
+          if (buyBtn) {
+            buyBtn.onclick = async () => {
+              const coach = (await Storage.getCoachInfo()) || {};
+              const calType = coach.calendarType || "eu";
 
-          if (!isTransferWindowOpen(coach.currentDate, calType)) {
-            showCustomModal(
-              `<strong>Janela de Transferências Fechada!</strong><br><br>As negociações só são permitidas em ${getTransferWindowMonthsLabel(calType)}.`,
-              "alert",
-              "btn-danger",
-            );
-            return;
+              if (!isTransferWindowOpen(coach.currentDate, calType)) {
+                showCustomModal(
+                  `<strong>Janela de Transferências Fechada!</strong><br><br>As negociações só são permitidas em ${getTransferWindowMonthsLabel(calType)}.`,
+                  "alert",
+                  "btn-danger",
+                );
+                return;
+              }
+
+              import("../ui/render.js").then((m) => {
+                m.renderNegotiation(p.id, null, true, p);
+              });
+            };
           }
 
-          // Abrir tela de negociação
-          import("../ui/render.js").then((m) => {
-            m.renderNegotiation(pData.id, null, true, pData);
-          });
-        };
-      });
+          resultsList.appendChild(card);
+        });
     } catch (e) {
       resultsList.innerHTML =
         "<div style='text-align:center; color:#ff4444; padding:20px;'>Erro ao carregar jogadores deste clube.</div>";
     } finally {
-      searchBtn.disabled = false;
-      searchBtn.innerText = "Buscar Jogadores";
+      searchBtn.disabled = !teamSelect.value;
+      searchBtn.innerText = "INICIAR BUSCA";
     }
   };
 }
@@ -227,7 +228,7 @@ export async function renderMyTransferMarketHub() {
   if (!list) return;
 
   const listedPlayers = squad.filter(
-    (p) => p.transferStatus && p.transferStatus !== "none",
+    (p) => p && p.transferStatus && p.transferStatus !== "none",
   );
 
   if (listedPlayers.length === 0) {
@@ -247,13 +248,13 @@ export async function renderMyTransferMarketHub() {
         p.transferStatus === "transfer" ? "À VENDA" : "EMPRÉSTIMO";
       const statusColor =
         p.transferStatus === "transfer" ? "var(--accent)" : "#00aaff";
-      const ovr = parseFloat(p.ovr || p.rating) || 75;
+      const ovr = parseFloat(p.ovr ?? p.rating) || 75;
 
       card.innerHTML = `
                 <div style="display: flex; align-items: center; gap: 12px;">
                     <div style="background: ${getRatingColor(ovr)}; color: #000; width: 35px; height: 35px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-weight: 900;">${ovr.toFixed(0)}</div>
                     <div>
-                        <div style="color: #fff; font-weight: bold; font-size: 0.9rem;">${p.name}</div>
+                        <div style="color: #fff; font-weight: bold; font-size: 0.9rem;">${escapeHtml(p.name)}</div>
                         <div style="font-size: 0.65rem; color: ${statusColor}; font-weight: 800; text-transform: uppercase;">${statusLabel}</div>
                     </div>
                 </div>
@@ -267,8 +268,8 @@ export async function renderMyTransferMarketHub() {
 
     list.querySelectorAll(".delist-btn").forEach((btn) => {
       btn.onclick = () => {
-        const id = parseInt(btn.dataset.id);
-        const player = squad.find((x) => x.id === id);
+        const id = parseInt(btn.dataset.id, 10);
+        const player = squad.find((x) => x && x.id === id);
         if (player) {
           player.transferStatus = "none";
           saveToLocal();
@@ -280,8 +281,10 @@ export async function renderMyTransferMarketHub() {
   }
 
   const info = await Storage.getCoachInfo();
-  const { renderProposals } = await import("../ui/render.js");
-  await renderProposals(info, "marketProposalsList", null, null);
+  if (info) {
+    const { renderProposals } = await import("../ui/render.js");
+    await renderProposals(info, "marketProposalsList", null, null);
+  }
 
   if (window.lucide) window.lucide.createIcons();
 }

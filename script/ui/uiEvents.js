@@ -1,7 +1,5 @@
 import { dbgToast } from "./uiUtils.js";
-import { highlightZones, clearZones } from "./zones.js";
 import { switchMainView, showScreen } from "./views.js";
-import { initDragAndDrop } from "./dragDrop.js";
 import {
   renderApp,
   render,
@@ -11,30 +9,33 @@ import {
   squad,
   formations,
   initSystem,
-  performSwap,
   downloadJSON,
   resetFormationAlignment,
   saveToLocal,
+  saveTacticsToLocal,
   healSquad,
 } from "../core/appCore.js";
 import {
-  swapTitulares,
   autoFillTeam,
 } from "../tactics/pitchTactics.js";
 import { openMatchSimulation } from "../simulation/simMain.js";
 import { showCustomModal } from "./uiModal.js";
-import { normalizeStr } from "../core/appUtils.js";
-import { initEditorEvents, openMenu } from "../player/playerEditor.js";
+import { normalizeStr, escapeHtml } from "../core/appUtils.js";
+import { initEditorEvents } from "../player/playerEditor.js";
 import {
   initTableEvents,
 } from "./uiTableView.js";
-import { initLeagueEvents, autoInitLeague } from "../league/leagueMain.js";
+import { initLeagueEvents } from "../league/leagueMain.js";
 import { renderLeagueData } from "../league/leagueRenderer.js";
 import { Storage } from "../core/appStorage.js";
 import { toggleFitFilter } from "./state.js";
 import { initTransferMarket } from "../core/transferMarket.js";
 import { loadTeams, renderVisualTeams } from "./teams.js";
-import { syncSquadWithAPI } from "../core/squadSync.js";
+import {
+  syncSquadWithAPI,
+  parseImportedSquadFile,
+  getActiveSyncSource,
+} from "../core/squadSync.js";
 
 let isEditorInitialized = false;
 let isAppInitialized = false;
@@ -143,16 +144,22 @@ export async function setupEventListeners() {
     ?.addEventListener("click", openMatchSimulation);
 
   document.getElementById("syncSquadBtn")?.addEventListener("click", async () => {
-    const currentTeam = document.getElementById("dashTeamName").innerText;
-    const currentOvrText = document.getElementById("teamOverall").innerText;
-    const currentOvr = parseFloat(currentOvrText) * 10 || 75; // Converte de 7.5 para 75, por exemplo
+    const currentTeam = document.getElementById("dashTeamName")?.innerText;
+    const currentOvrText = document.getElementById("teamOverall")?.innerText;
+    const currentOvr = parseFloat(currentOvrText) || 75;
 
     if (!currentTeam || currentTeam === "--") return;
 
+    const safeTeam = escapeHtml(currentTeam);
+    const providerLabel =
+      getActiveSyncSource() === "api-football"
+        ? "API-Football (com chave configurada)"
+        : "TheSportsDB (gratuito) + base local";
+
     const confirmSync = await showCustomModal(
-      `Deseja sincronizar o elenco do <strong>${currentTeam}</strong> com os dados reais da API?<br><br><small style="color: #888;">Isso irá substituir os jogadores atuais pelos nomes e números reais de hoje.</small>`,
+      `Deseja sincronizar o elenco do <strong>${safeTeam}</strong>?<br><br><small style="color: #888;">Fonte: <strong>${providerLabel}</strong>. Isso substituirá os jogadores atuais pelos atletas retornados pela API.</small>`,
       "confirm",
-      "btn-primary"
+      "btn-primary",
     );
 
     if (confirmSync) {
@@ -160,34 +167,78 @@ export async function setupEventListeners() {
       try {
         const newPlayers = await syncSquadWithAPI(currentTeam, currentOvr);
         if (newPlayers && newPlayers.length > 0) {
-          // Limpa o elenco atual (preservando a referência do array se possível, ou reatribuindo se permitido)
           squad.length = 0;
           squad.push(...newPlayers);
 
-          autoFillTeam(); // Escala automaticamente o novo elenco
-          saveToLocal();
+          autoFillTeam();
+          await saveToLocal();
           renderApp();
 
+          const usedSource = escapeHtml(newPlayers.source || providerLabel);
           showCustomModal(
-            `Sucesso! O elenco do <strong>${currentTeam}</strong> foi atualizado com ${newPlayers.length} jogadores reais.`,
+            `Sucesso! O elenco do <strong>${safeTeam}</strong> foi atualizado com ${newPlayers.length} jogadores via <strong>${usedSource}</strong>.`,
             "alert",
-            "btn-primary"
+            "btn-primary",
           );
         }
       } catch (error) {
         showCustomModal(
-          `Erro na sincronização: ${error.message}`,
+          `Erro na sincronização: ${escapeHtml(error.message)}`,
           "alert",
-          "btn-danger"
+          "btn-danger",
         );
       }
     }
   });
 
+  const importSquadBtn = document.getElementById("importSquadBtn");
+  const importSquadInput = document.getElementById("importSquadInput");
+  if (importSquadBtn && importSquadInput) {
+    importSquadBtn.addEventListener("click", () => importSquadInput.click());
+    importSquadInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+
+      const currentOvr = parseFloat(document.getElementById("teamOverall")?.innerText) || 75;
+      try {
+        const text = await file.text();
+        const importedPlayers = parseImportedSquadFile(text, file.name, currentOvr);
+        const safeFileName = escapeHtml(file.name);
+        const confirmImport = await showCustomModal(
+          `Importar <strong>${importedPlayers.length} jogadores</strong> de <strong>${safeFileName}</strong>?<br><br><small style="color: #888;">O elenco atual será substituído e salvo automaticamente.</small>`,
+          "confirm",
+          "btn-primary",
+        );
+
+        if (confirmImport) {
+          squad.length = 0;
+          squad.push(...importedPlayers);
+          autoFillTeam();
+          await saveToLocal();
+          renderApp();
+          showCustomModal(
+            `Elenco atualizado! ${importedPlayers.length} jogadores importados de <strong>${safeFileName}</strong>.`,
+            "alert",
+            "btn-primary",
+          );
+        }
+      } catch (err) {
+        showCustomModal(
+          `Erro ao importar elenco: ${escapeHtml(err.message)}`,
+          "alert",
+          "btn-danger",
+        );
+      } finally {
+        e.target.value = "";
+      }
+    });
+  }
+
   document
     .getElementById("saveTacticBtn")
-    .addEventListener("click", async () => {
+    ?.addEventListener("click", async () => {
       const select = document.getElementById("formationSelect");
+      if (!select) return;
       const currentFormat = select.value;
       const newName = await showCustomModal(
         "Digite um nome para sua nova Formação (ex: 4-1-3-2 Atacante):",
@@ -208,7 +259,7 @@ export async function setupEventListeners() {
         formations[name] = JSON.parse(
           JSON.stringify(formations[currentFormat]),
         );
-        saveToLocal();
+        await saveTacticsToLocal();
 
         const opt = document.createElement("option");
         opt.value = opt.innerText = name;
@@ -220,8 +271,15 @@ export async function setupEventListeners() {
 
   const formationSelect = document.getElementById("formationSelect");
   if (formationSelect) {
+    Object.keys(formations || {}).forEach((fmtName) => {
+      if (![...formationSelect.options].some((o) => o.value === fmtName)) {
+        const opt = document.createElement("option");
+        opt.value = opt.innerText = fmtName;
+        formationSelect.appendChild(opt);
+      }
+    });
     const savedFormation = await Storage.getCurrentFormation();
-    if (savedFormation) {
+    if (savedFormation && [...formationSelect.options].some((o) => o.value === savedFormation)) {
       formationSelect.value = savedFormation;
     } else {
       formationSelect.value = "4-3-3";
@@ -257,16 +315,25 @@ export async function setupEventListeners() {
     render();
   };
   document.getElementById("exportJsonBtn").onclick = downloadJSON;
-  document.getElementById("exportImageBtn").onclick = () =>
+  document.getElementById("exportImageBtn")?.addEventListener("click", () => {
+    if (typeof html2canvas === "undefined") {
+      showCustomModal(
+        "Exportação de imagem indisponível offline (biblioteca html2canvas não carregada).",
+        "alert",
+        "btn-warning",
+      );
+      return;
+    }
     html2canvas(document.getElementById("pitch"), {
       backgroundColor: "#112610",
       scale: 2,
     }).then((c) => {
       const l = document.createElement("a");
-      l.download = `Tatica_${document.getElementById("formationSelect").value}.png`;
+      l.download = `Tatica_${document.getElementById("formationSelect")?.value || "4-3-3"}.png`;
       l.href = c.toDataURL();
       l.click();
     });
+  });
   document.getElementById("benchSearchInput").addEventListener("input", (e) => {
     const term = normalizeStr(e.target.value);
     document.querySelectorAll(".reserve-item").forEach((i) => {
@@ -311,14 +378,14 @@ export function initCareerEvents(teams) {
           .sort((a, b) => b.lastPlayed - a.lastPlayed)
           .forEach((s) => {
             slotsHtml += `
-          <div class="save-slot-card" data-id="${s.id}" style="background: #1a1a1a; border: 1px solid #333; border-radius: 12px; padding: 15px; cursor: pointer; transition: all 0.2s; display: flex; justify-content: space-between; align-items: center;">
+          <div class="save-slot-card" data-id="${escapeHtml(s.id)}" style="background: #1a1a1a; border: 1px solid #333; border-radius: 12px; padding: 15px; cursor: pointer; transition: all 0.2s; display: flex; justify-content: space-between; align-items: center;">
             <div style="pointer-events: none;">
-              <div style="font-weight: bold; color: var(--accent); font-size: 1.1rem;">${s.name}</div>
-              <div style="font-size: 0.85rem; color: #aaa; margin-top: 4px;">${s.teamName} • ${s.date}</div>
+              <div style="font-weight: bold; color: var(--accent); font-size: 1.1rem;">${escapeHtml(s.name)}</div>
+              <div style="font-size: 0.85rem; color: #aaa; margin-top: 4px;">${escapeHtml(s.teamName)} • ${escapeHtml(s.date)}</div>
             </div>
             <div style="display: flex; gap: 10px;">
-              <button class="select-save-btn" data-id="${s.id}" style="background: var(--accent); color: #000; border: none; padding: 8px 12px; border-radius: 6px; font-size: 0.8rem; font-weight: bold; cursor: pointer;">JOGAR</button>
-              <button class="delete-save-btn" data-id="${s.id}" style="background: #ff444422; color: #ff4444; border: 1px solid #ff444444; padding: 8px 12px; border-radius: 6px; font-size: 0.8rem; cursor: pointer;">Excluir</button>
+              <button class="select-save-btn" data-id="${escapeHtml(s.id)}" style="background: var(--accent); color: #000; border: none; padding: 8px 12px; border-radius: 6px; font-size: 0.8rem; font-weight: bold; cursor: pointer;">JOGAR</button>
+              <button class="delete-save-btn" data-id="${escapeHtml(s.id)}" style="background: #ff444422; color: #ff4444; border: 1px solid #ff444444; padding: 8px 12px; border-radius: 6px; font-size: 0.8rem; cursor: pointer;">Excluir</button>
             </div>
           </div>
         `;
@@ -388,6 +455,7 @@ export function initCareerEvents(teams) {
     settingsBtn.style.opacity = "1";
     settingsBtn.onclick = async () => {
       dbgToast("⚙️ Abrindo configurações...", "#333");
+      const currentKey = localStorage.getItem("FUT_API_KEY") || "";
       const choice = await showCustomModal(
         `
         <div style="text-align:center; min-width: 300px;">
@@ -396,7 +464,7 @@ export function initCareerEvents(teams) {
           <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 25px;">
 
             <button id="editSquadsBtn" class="btn-primary" style="width:100%; padding: 15px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 10px; background: #00aaff15; border: 1px solid #00aaff44; color: #00aaff;">
-              <i data-lucide="database"></i> EDITAR ELENCOS / BASE DE DADOS
+              <i data-lucide="key"></i> CONFIGURAR CHAVE API-FOOTBALL ${currentKey ? "(ATIVA)" : ""}
             </button>
 
             <button id="resetAllDataBtn" class="btn-danger" style="width:100%; padding: 15px; border-radius: 10px; display: flex; align-items: center; justify-content: center; gap: 10px; background: #ff444415; border: 1px solid #ff444444; color: #ff4444;">
@@ -426,45 +494,27 @@ export function initCareerEvents(teams) {
         if (confirmReset) {
           dbgToast("🧨 Resetando sistema...", "#8b0000");
           localStorage.clear();
-          await Storage.saveSlotsList([]);
-          await Storage.setActiveSlot("default");
+          await Storage.clearAll();
           window.location.reload();
         } else {
-          settingsBtn.click(); // Volta para o menu de configs
+          settingsBtn.click();
         }
       } else if (choice === "edit_squads") {
-        if (!isEditorInitialized) {
-          initEditorEvents();
-          isEditorInitialized = true;
+        const keyInput = await showCustomModal(
+          `Informe sua chave da <strong>API-Football</strong> para sincronização de elencos e escudos (deixe vazio e confirme para remover):`,
+          "prompt",
+          "btn-primary",
+        );
+        if (keyInput !== null) {
+          const trimmed = keyInput.trim();
+          if (trimmed) {
+            localStorage.setItem("FUT_API_KEY", trimmed);
+            await showCustomModal("Chave da API-Football salva com sucesso!", "alert", "btn-primary");
+          } else {
+            localStorage.removeItem("FUT_API_KEY");
+            await showCustomModal("Chave da API-Football removida.", "alert", "btn-secondary");
+          }
         }
-        openMenu();
-
-        // Procura a janela do Editor onde quer que ela esteja e a puxa para a frente
-        let attempts = 0;
-        const fixEditor = setInterval(() => {
-          const knownIds = [
-            "mainMenuScreen",
-            "coachCreationScreen",
-            "teamSelectionScreen",
-            "customModal",
-            "mainApp",
-          ];
-
-          document.querySelectorAll("div").forEach((el) => {
-            if (el.id && knownIds.includes(el.id)) return; // Ignora as telas estruturais nativas
-
-            // Se achar um elemento fixo (como o editor)
-            if (window.getComputedStyle(el).position === "fixed") {
-              // Se ele foi criado dentro de um contêiner oculto (como mainApp), nós o resgatamos para o body!
-              if (el.parentElement && el.parentElement !== document.body) {
-                document.body.appendChild(el);
-              }
-              el.style.zIndex = "10005";
-            }
-          });
-          attempts++;
-          if (attempts > 10) clearInterval(fixEditor);
-        }, 100);
       }
     };
   }
@@ -474,14 +524,18 @@ export function initCareerEvents(teams) {
 
   const exitBtn = document.getElementById("menuExitBtn");
   if (exitBtn)
-    exitBtn.onclick = () => {
-      if (confirm("Deseja realmente sair?")) window.close();
+    exitBtn.onclick = async () => {
+      const ok = await showCustomModal("Deseja realmente sair?", "confirm", "btn-danger");
+      if (ok) window.close();
     };
   const nextBtn = document.getElementById("goToTeamSelectBtn");
   if (nextBtn)
     nextBtn.onclick = async () => {
-      const name = document.getElementById("setupCoachName").value;
-      if (!name) return alert("Por favor, digite o nome do treinador.");
+      const name = document.getElementById("setupCoachName")?.value?.trim();
+      if (!name) {
+        await showCustomModal("Por favor, digite o nome do treinador.", "alert", "btn-warning");
+        return;
+      }
       dbgToast("⚽ Indo para seleção de time...", "#1a3a5c");
       const teams = await loadTeams();
       renderVisualTeams(teams);

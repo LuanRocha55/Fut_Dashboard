@@ -1,4 +1,10 @@
-import { squad, formations, saveToLocal } from "../core/appCore.js";
+import {
+  squad,
+  formations,
+  saveToLocal,
+  saveTacticsToLocal,
+} from "../core/appCore.js";
+import { isGoalkeeper } from "../core/appUtils.js";
 
 export function getEfootballPosition(top, left) {
   // Fatias de 14.28% (100 / 7 colunas)
@@ -29,8 +35,9 @@ export function getEfootballPosition(top, left) {
 }
 
 export function checkPositionFit(player, currentZone) {
-  if (!currentZone || !player.aptitude) return "fit-perfect";
-  const isApt = player.aptitude.includes(currentZone);
+  if (!player || !currentZone || !player.aptitude) return "fit-perfect";
+  const zone = currentZone === "GL" ? "GOL" : currentZone;
+  const isApt = player.aptitude.some((pos) => (pos === "GL" ? "GOL" : pos) === zone);
   return isApt ? "fit-perfect" : "fit-warning";
 }
 
@@ -72,10 +79,11 @@ export function autoFillTeam() {
     return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
   });
 
-  // Coleta TODOS os jogadores aptos (campo e banco)
+  // Coleta TODOS os jogadores aptos (campo e banco) ordenados por OVR real
+  const getOvr = (p) => Number(p?.ovr ?? p?.rating) || 0;
   const availablePlayers = [...squad]
     .filter((p) => p && p.matchStatus !== "red" && p.matchStatus !== "injury")
-    .sort((a, b) => b.rating - a.rating);
+    .sort((a, b) => getOvr(b) - getOvr(a));
 
   const newTitulares = new Array(11).fill(null);
   const assignedIds = new Set();
@@ -86,7 +94,7 @@ export function autoFillTeam() {
       (p) =>
         !assignedIds.has(p.id) &&
         p.aptitude &&
-        p.aptitude[0] === req.zone &&
+        (p.aptitude[0] === "GL" ? "GOL" : p.aptitude[0]) === req.zone &&
         (!req.preferredFoot ||
           p.foot === req.preferredFoot ||
           p.foot === "Ambidestro"),
@@ -98,7 +106,7 @@ export function autoFillTeam() {
         (p) =>
           !assignedIds.has(p.id) &&
           p.aptitude &&
-          p.aptitude.includes(req.zone) &&
+          p.aptitude.some((pos) => (pos === "GL" ? "GOL" : pos) === req.zone) &&
           (!req.preferredFoot ||
             p.foot === req.preferredFoot ||
             p.foot === "Ambidestro"),
@@ -109,7 +117,9 @@ export function autoFillTeam() {
     if (!best) {
       best = availablePlayers.find(
         (p) =>
-          !assignedIds.has(p.id) && p.aptitude && p.aptitude.includes(req.zone),
+          !assignedIds.has(p.id) &&
+          p.aptitude &&
+          p.aptitude.some((pos) => (pos === "GL" ? "GOL" : pos) === req.zone),
       );
     }
 
@@ -119,10 +129,17 @@ export function autoFillTeam() {
     }
   });
 
-  // Passo 4: Vagas restantes com os melhores que sobraram
+  // Passo 4: Vagas restantes com os melhores que sobraram (evitando colocar goleiro na linha se houver jogador de linha)
   newTitulares.forEach((p, i) => {
     if (!p) {
-      const next = availablePlayers.find((pl) => !assignedIds.has(pl.id));
+      const zone = requiredPositions[i]?.zone;
+      const needGK = zone === "GOL";
+      let next = availablePlayers.find(
+        (pl) => !assignedIds.has(pl.id) && (needGK ? isGoalkeeper(pl) : !isGoalkeeper(pl)),
+      );
+      if (!next) {
+        next = availablePlayers.find((pl) => !assignedIds.has(pl.id));
+      }
       if (next) {
         newTitulares[i] = next;
         assignedIds.add(next.id);
@@ -130,16 +147,15 @@ export function autoFillTeam() {
     }
   });
 
-  // Passo 3: Reconstrói o squad com exatamente 11 slots iniciais (mesmo se null)
-  const finalSquad = new Array(11).fill(null);
-  newTitulares.forEach((p, i) => {
+  // Mantém o array compacto (sem buracos null)
+  const finalSquad = [];
+  newTitulares.forEach((p) => {
     if (p) {
       p.status = "titular";
-      finalSquad[i] = p;
+      finalSquad.push(p);
     }
   });
 
-  // Adiciona os reservas após o índice 10
   const reserves = squad.filter((p) => p && !assignedIds.has(p.id));
   reserves.forEach((p) => {
     p.status = "reserva";
@@ -152,44 +168,40 @@ export function autoFillTeam() {
 }
 
 export function swapTitulares(id1, id2) {
-  // Troca APENAS as coordenadas da formação.
-  // O render() usa o squad em memória em ordem, então mover as coords
-  // é suficiente para trocar as posições visuais sem mutar o array.
-  const titulares = squad.filter((p) => p.status === "titular");
-  const idx1 = titulares.findIndex((p) => p.id === id1);
-  const idx2 = titulares.findIndex((p) => p.id === id2);
+  const idx1 = squad.slice(0, 11).findIndex((p) => p && p.id === id1);
+  const idx2 = squad.slice(0, 11).findIndex((p) => p && p.id === id2);
 
-  if (idx1 === -1 || idx2 === -1) return;
+  if (idx1 === -1 || idx2 === -1 || idx1 === idx2) return;
 
-  const currentFormat = document.getElementById("formationSelect")?.value;
-  if (currentFormat && formations[currentFormat]) {
-    const tmp = formations[currentFormat][idx1];
-    formations[currentFormat][idx1] = formations[currentFormat][idx2];
-    formations[currentFormat][idx2] = tmp;
-    saveToLocal();
-  }
+  [squad[idx1], squad[idx2]] = [squad[idx2], squad[idx1]];
+  if (squad[idx1]) squad[idx1].status = "titular";
+  if (squad[idx2]) squad[idx2].status = "titular";
+  saveToLocal();
 }
 
 export function handlePlayerMove(playerId, dropX, dropY) {
   const pitchEl = document.getElementById("pitch");
+  const formationSelect = document.getElementById("formationSelect");
+  if (!pitchEl || !formationSelect) return;
+
   const rect = pitchEl.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
 
   let left = ((dropX - rect.left) / rect.width) * 100;
   let top = ((dropY - rect.top) / rect.height) * 100;
 
-  // Snap para uma grade de 1% (movimentação muito mais leve e precisa)
+  // Snap para uma grade de 1%
   left = Math.max(0, Math.min(100, Math.round(left)));
   top = Math.max(0, Math.min(100, Math.round(top)));
 
-  const titulares = squad.filter((p) => p.status === "titular");
-  const pIndex = titulares.findIndex((p) => p.id === playerId);
+  const pIndex = squad.slice(0, 11).findIndex((p) => p && p.id === playerId);
 
   if (pIndex !== -1) {
-    const currentFormat = document.getElementById("formationSelect").value;
+    const currentFormat = formationSelect.value;
     if (formations[currentFormat] && formations[currentFormat][pIndex]) {
       formations[currentFormat][pIndex].l = left;
       formations[currentFormat][pIndex].t = top;
-      saveToLocal();
+      saveTacticsToLocal();
     }
   }
 }

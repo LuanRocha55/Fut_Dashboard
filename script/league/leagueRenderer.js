@@ -1,11 +1,22 @@
 import { Storage } from "../core/appStorage.js";
 import { getMatchDate, formatMatchDate, updateMonthUI } from "./leagueMain.js";
+import { escapeHtml } from "../core/appUtils.js";
 import {
   getTeamLogoHTML,
   normalizeTeamName,
   getCompetitionLogoHTML,
 } from "../ui/uiGraphics.js";
 import { loadBadgesLazy, loadLeagueLogosLazy } from "../ui/teams.js";
+
+function getUserTeamId(data) {
+  if (!data) return "meu_time";
+  const divs = data.divisions || (data.table ? [{ table: data.table }] : []);
+  for (const d of divs) {
+    const u = (d.table || []).find((t) => t.isUser);
+    if (u) return u.id;
+  }
+  return "meu_time";
+}
 
 export let fixtureViewMode = "month";
 export let selectedRoundIndex = 0;
@@ -66,20 +77,27 @@ export async function renderLeagueData() {
   }
 
   const currentDiv = data.divisions[currentViewDivision] || data.divisions[0];
-  const totalRounds = currentDiv.rounds.length;
+  const totalRounds = currentDiv?.rounds?.length || 0;
+  const maxDivRounds = Math.max(
+    0,
+    ...data.divisions.map((d) => (d.rounds ? d.rounds.length : 0)),
+  );
 
   const nextSeasonBtn = document.getElementById("nextSeasonBtn");
   if (nextSeasonBtn) {
     if (
-      data.currentRound >
-        Math.max(...data.divisions.map((d) => d.rounds.length)) &&
-      (!data.cup || data.cup.finished)
+      data.currentRound > maxDivRounds &&
+      (!data.cup || data.cup.finished) &&
+      (!data.continentalCup || data.continentalCup.finished)
     )
       nextSeasonBtn.style.display = "block";
     else nextSeasonBtn.style.display = "none";
   }
 
-  currentRoundEl.innerText = data.currentRound;
+  if (currentRoundEl) {
+    currentRoundEl.innerText =
+      totalRounds > 0 ? Math.min(data.currentRound, totalRounds) : 0;
+  }
   if (totalRoundsEl) {
     totalRoundsEl.innerText = totalRounds;
   }
@@ -87,8 +105,10 @@ export async function renderLeagueData() {
   const leagueTitleEl = document.getElementById("leagueTitleDisplay");
   if (leagueTitleEl) {
     const compLogo = getCompetitionLogoHTML(currentDiv.name);
-    leagueTitleEl.innerHTML = `${compLogo} ${normalizeTeamName(currentDiv.name)} - Temporada ${data.seasonName || "2026"}`;
+    leagueTitleEl.innerHTML = `${compLogo} ${escapeHtml(normalizeTeamName(currentDiv.name))} - Temporada ${escapeHtml(data.seasonName || "2026")}`;
   }
+
+  if (!tbody) return;
 
   currentDiv.table.sort((a, b) => {
     if (b.pts !== a.pts) return b.pts - a.pts;
@@ -97,17 +117,27 @@ export async function renderLeagueData() {
     return b.gf - a.gf;
   });
 
+  const tableLen = currentDiv.table.length;
+  const relegCount = tableLen >= 18 ? 4 : tableLen >= 10 ? 2 : 0;
+  const relegStartIdx = tableLen - relegCount;
+
   tbody.innerHTML = "";
   const frag = document.createDocumentFragment();
   currentDiv.table.forEach((t, i) => {
     const tr = document.createElement("tr");
     if (t.isUser) tr.style.background = "rgba(0, 255, 136, 0.1)";
+    const posColor =
+      i < 4
+        ? "var(--rating-top)"
+        : relegCount > 0 && i >= relegStartIdx
+          ? "var(--danger)"
+          : "#aaa";
     tr.innerHTML = `
-            <td style="font-weight: bold; color: ${i < 4 ? "var(--rating-top)" : i > 15 ? "var(--danger)" : "#aaa"};">${i + 1}º</td>
+            <td style="font-weight: bold; color: ${posColor};">${i + 1}º</td>
             <td style="text-align: left;">
                 <div style="display: flex; align-items: center; gap: 8px; font-weight: ${t.isUser ? "bold" : "normal"}; color: ${t.isUser ? "var(--accent)" : "#fff"};">
                     ${getTeamLogoHTML(t.name)}
-                    <span>${normalizeTeamName(t.name)}</span>
+                    <span>${escapeHtml(normalizeTeamName(t.name))}</span>
                 </div>
             </td>
             <td style="font-weight: 900; color: var(--warning);">${t.pts}</td>
@@ -128,34 +158,33 @@ export async function renderLeagueData() {
 
 export async function renderFixtures(forceUpdateParams = false) {
   const data = await Storage.getLeagueData();
-  updateMonthUI();
   const fixturesContainer = document.getElementById("leagueMatchesList");
-  const monthSelect = document.getElementById("fixtureMonthSelect");
   const currentRoundDisplay = document.getElementById("currentRoundDisplay");
 
+  if (!fixturesContainer) return;
   if (!data || !data.divisions) {
-    if (fixturesContainer) {
-      fixturesContainer.innerHTML = `<div style="text-align: center; color: #888; padding: 20px;">Nenhuma liga ativa. Crie uma nova liga para ver o calendário.</div>`;
-    }
+    updateMonthUI();
+    fixturesContainer.innerHTML = `<div style="text-align: center; color: #888; padding: 20px;">Nenhuma liga ativa. Crie uma nova liga para ver o calendário.</div>`;
     return;
   }
 
   const currentDiv = data.divisions[currentViewDivision] || data.divisions[0];
-
-  const totalRounds = currentDiv.rounds.length;
-  const currentRoundIdx = Math.min(data.currentRound - 1, totalRounds - 1);
+  const totalRounds = currentDiv?.rounds?.length || 0;
+  const currentRoundIdx =
+    totalRounds > 0 ? Math.min(data.currentRound - 1, totalRounds - 1) : 0;
 
   if (forceUpdateParams || typeof selectedRoundIndex === "undefined") {
+    const safeTotal = Math.max(1, totalRounds);
     updateLeagueState({
       selectedRoundIndex: currentRoundIdx,
-      selectedMonth: Math.floor((currentRoundIdx * 10) / totalRounds),
+      selectedMonth: Math.floor((currentRoundIdx * 10) / safeTotal),
     });
-    if (monthSelect) monthSelect.value = selectedMonth;
   }
+  updateMonthUI();
 
   fixturesContainer.innerHTML = "";
 
-  const teamData = currentDiv.table.reduce((acc, team) => {
+  const teamData = (currentDiv?.table || []).reduce((acc, team) => {
     acc[team.id] = team;
     return acc;
   }, {});
@@ -163,27 +192,29 @@ export async function renderFixtures(forceUpdateParams = false) {
   let matchesFound = false;
 
   if (fixtureViewMode === "month") {
-    const userTeamId = currentDiv.table.find((t) => t.isUser)?.id;
+    const userTeamId = getUserTeamId(data);
     const schedule = [];
 
-    currentDiv.rounds.forEach((round, rIndex) => {
-      const roundMonth = Math.floor((rIndex * 10) / totalRounds);
-      if (roundMonth === selectedMonth) {
-        const userMatch = round.find(
-          (m) => m.home === userTeamId || m.away === userTeamId,
-        );
-        if (userMatch) {
-          schedule.push({
-            type: "league",
-            index: rIndex,
-            match: userMatch,
-            title: `Rodada ${rIndex + 1}`,
-          });
+    if (totalRounds > 0) {
+      currentDiv.rounds.forEach((round, rIndex) => {
+        const roundMonth = Math.floor((rIndex * 10) / totalRounds);
+        if (roundMonth === selectedMonth) {
+          const userMatch = round.find(
+            (m) => m.home === userTeamId || m.away === userTeamId,
+          );
+          if (userMatch) {
+            schedule.push({
+              type: "league",
+              index: rIndex,
+              match: userMatch,
+              title: `Rodada ${rIndex + 1}`,
+            });
+          }
         }
-      }
-    });
+      });
+    }
 
-    if (data.cup && !data.cup.finished) {
+    if (data.cup) {
       for (let phaseIdx = 0; phaseIdx < data.cup.phases.length; phaseIdx++) {
         const dateNum = getMatchDate("cup", phaseIdx, totalRounds);
         const matchMonth = Math.floor(dateNum / 30);
@@ -204,38 +235,34 @@ export async function renderFixtures(forceUpdateParams = false) {
       }
     }
 
-    if (data.continentalCup && !data.continentalCup.finished) {
-      // 3.1 Fase de Grupos
-      if (data.continentalCup.currentPhaseIndex < 3) {
-        data.continentalCup.groups.forEach((group) => {
-          group.matches.forEach((m) => {
-            if (m.home === userTeamId || m.away === userTeamId) {
-              const dateNum = getMatchDate(
-                "continental",
-                m.round - 1,
-                totalRounds,
-              );
-              const matchMonth = Math.floor(dateNum / 30);
-              if (matchMonth === selectedMonth) {
-                schedule.push({
-                  type: "continental",
-                  index: m.round - 1,
-                  match: m,
-                  title: `${data.continentalCup.name} - Rodada ${m.round}`,
-                });
-              }
+    if (data.continentalCup) {
+      data.continentalCup.groups.forEach((group) => {
+        group.matches.forEach((m) => {
+          if (m.home === userTeamId || m.away === userTeamId) {
+            const dateNum = getMatchDate(
+              "continental",
+              m.round - 1,
+              totalRounds,
+            );
+            const matchMonth = Math.floor(dateNum / 30);
+            if (matchMonth === selectedMonth) {
+              schedule.push({
+                type: "continental",
+                index: m.round - 1,
+                match: m,
+                title: `${data.continentalCup.name} - Rodada ${m.round}`,
+              });
             }
-          });
+          }
         });
-      }
+      });
 
-      // 3.2 Mata-mata
       for (
         let knockoutIdx = 0;
         knockoutIdx < data.continentalCup.phases.length;
         knockoutIdx++
       ) {
-        const phaseIdx = knockoutIdx + 3; // Oitavas é index 3 no getMatchDate
+        const phaseIdx = knockoutIdx + 3;
         const dateNum = getMatchDate("continental", phaseIdx, totalRounds);
         const matchMonth = Math.floor(dateNum / 30);
         if (matchMonth === selectedMonth) {
@@ -248,7 +275,7 @@ export async function renderFixtures(forceUpdateParams = false) {
               type: "continental",
               index: phaseIdx,
               match: userMatch,
-              title: `${data.continentalCup.name} - ${data.continentalCup.phaseNames[knockoutIdx + 1]}`,
+              title: `${data.continentalCup.name} - ${data.continentalCup.phaseNames[phaseIdx] || "Mata-Mata"}`,
             });
           }
         }
@@ -335,7 +362,7 @@ export async function renderFixtures(forceUpdateParams = false) {
 
         matchEl.innerHTML = `
                       <div class="fixture-team home" style="display: flex; align-items: center; justify-content: flex-end; gap: 10px;">
-                          <span>${homeTeamName}</span>
+                          <span>${escapeHtml(homeTeamName)}</span>
                           ${getTeamLogoHTML(homeTeamName)}
                       </div>
                       <div class="fixture-score">
@@ -343,7 +370,7 @@ export async function renderFixtures(forceUpdateParams = false) {
                       </div>
                       <div class="fixture-team away" style="display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
                           ${getTeamLogoHTML(awayTeamName)}
-                          <span>${awayTeamName}</span>
+                          <span>${escapeHtml(awayTeamName)}</span>
                       </div>
                   `;
         frag.appendChild(roundHeader);
@@ -389,7 +416,7 @@ export async function renderFixtures(forceUpdateParams = false) {
 
         matchEl.innerHTML = `
                     <div class="fixture-team home" style="display: flex; align-items: center; justify-content: flex-end; gap: 10px;">
-                        <span>${normalizeTeamName(homeTeam.name)}</span>
+                        <span>${escapeHtml(normalizeTeamName(homeTeam.name))}</span>
                         ${getTeamLogoHTML(homeTeam.name)}
                     </div>
                     <div class="fixture-score">
@@ -397,7 +424,7 @@ export async function renderFixtures(forceUpdateParams = false) {
                     </div>
                     <div class="fixture-team away" style="display: flex; align-items: center; justify-content: flex-start; gap: 10px;">
                         ${getTeamLogoHTML(awayTeam.name)}
-                        <span>${normalizeTeamName(awayTeam.name)}</span>
+                        <span>${escapeHtml(normalizeTeamName(awayTeam.name))}</span>
                     </div>
                 `;
         frag.appendChild(matchEl);
@@ -410,19 +437,22 @@ export async function renderFixtures(forceUpdateParams = false) {
     }
   }
   if (window.lucide) window.lucide.createIcons();
+  loadBadgesLazy();
+  loadLeagueLogosLazy();
 }
 
 export async function renderContinental() {
   const data = await Storage.getLeagueData();
   const container = document.getElementById("continentalBracket");
   const title = document.getElementById("continentalTitle");
+  if (!container) return;
   if (!data || !data.continentalCup) {
     container.innerHTML =
       "<div style='text-align:center; color:#888; padding:20px;'>Crie uma nova Liga para gerar a Copa Continental!</div>";
     return;
   }
   if (title)
-    title.innerHTML = `${getCompetitionLogoHTML(data.continentalCup.name)} ${normalizeTeamName(data.continentalCup.name)}`;
+    title.innerHTML = `${getCompetitionLogoHTML(data.continentalCup.name)} ${escapeHtml(normalizeTeamName(data.continentalCup.name))}`;
   container.innerHTML = "";
 
   const getTeamName = (id) => {
@@ -435,7 +465,7 @@ export async function renderContinental() {
 
   if (data.continentalCup.finished) {
     const winnerName = getTeamName(data.continentalCup.winner);
-    container.innerHTML = `<h3 style='color:var(--warning); text-align:center; margin-bottom:20px;'>🏆 O ${normalizeTeamName(winnerName)} é o Campeão da ${normalizeTeamName(data.continentalCup.name)}!</h3>`;
+    container.innerHTML = `<h3 style='color:var(--warning); text-align:center; margin-bottom:20px;'>🏆 O ${escapeHtml(normalizeTeamName(winnerName))} é o Campeão da ${escapeHtml(normalizeTeamName(data.continentalCup.name))}!</h3>`;
   }
 
   // FASE DE GRUPOS
@@ -454,13 +484,13 @@ export async function renderContinental() {
       gBox.className = "league-card";
       gBox.style.padding = "10px";
 
-      let rows = g.teams
-        .sort((a, b) => b.pts - a.pts || b.gd - a.gd)
+      const rows = [...g.teams]
+        .sort((a, b) => b.pts - a.pts || b.gd - a.gd || b.gf - a.gf)
         .map(
           (t, idx) => `
         <tr style="${idx < 2 ? "background: rgba(0, 170, 255, 0.05);" : ""}">
           <td style="padding: 5px; color: ${idx < 2 ? "var(--accent)" : "#888"}; font-weight: bold;">${idx + 1}º</td>
-          <td style="padding: 5px; display: flex; align-items: center; gap: 5px;">${getTeamLogoHTML(t.name)} <span style="font-size: 0.85rem;">${normalizeTeamName(t.name)}</span></td>
+          <td style="padding: 5px; display: flex; align-items: center; gap: 5px;">${getTeamLogoHTML(t.name)} <span style="font-size: 0.85rem;">${escapeHtml(normalizeTeamName(t.name))}</span></td>
           <td style="padding: 5px; text-align: center; font-weight: bold; color: var(--accent);">${t.pts}</td>
           <td style="padding: 5px; text-align: center; font-size: 0.75rem; color: #aaa;">${t.p}</td>
           <td style="padding: 5px; text-align: center; font-size: 0.75rem; color: #aaa;">${t.gd}</td>
@@ -470,7 +500,7 @@ export async function renderContinental() {
         .join("");
 
       gBox.innerHTML = `
-        <h4 style="color: var(--warning); margin-bottom: 10px; text-align: center; border-bottom: 1px solid #333; padding-bottom: 5px;">Grupo ${g.name}</h4>
+        <h4 style="color: var(--warning); margin-bottom: 10px; text-align: center; border-bottom: 1px solid #333; padding-bottom: 5px;">Grupo ${escapeHtml(g.name)}</h4>
         <table style="width: 100%; border-collapse: collapse;">
           <thead>
             <tr style="font-size: 0.7rem; color: #888; text-transform: uppercase;">
@@ -489,18 +519,20 @@ export async function renderContinental() {
     container.appendChild(groupsDiv);
   }
 
-  // MATA-MATA (Sempre mostra o progresso do mata-mata se já começou ou terminou)
+  // MATA-MATA
   if (data.continentalCup.phases.length > 0) {
+    const userTeamId = getUserTeamId(data);
     const knockoutContainer = document.createElement("div");
     knockoutContainer.style.marginTop = "30px";
 
     for (let i = data.continentalCup.phases.length - 1; i >= 0; i--) {
       const phaseMatches = data.continentalCup.phases[i];
-      const phaseName = data.continentalCup.phaseNames[i + 1]; // +1 porque index 0 é "Fase de Grupos"
+      const phaseName =
+        data.continentalCup.phaseNames[i + 3] || "Mata-Mata";
 
       const phaseDiv = document.createElement("div");
       phaseDiv.style.marginBottom = "15px";
-      phaseDiv.innerHTML = `<h4 style="color:#00aaff; margin-bottom: 10px; border-bottom: 1px solid #333; padding-bottom: 5px;">${phaseName}</h4>`;
+      const rowsHtml = [`<h4 style="color:#00aaff; margin-bottom: 10px; border-bottom: 1px solid #333; padding-bottom: 5px;">${escapeHtml(phaseName)}</h4>`];
 
       phaseMatches.forEach((m) => {
         const hName = getTeamName(m.home);
@@ -512,31 +544,32 @@ export async function renderContinental() {
           else
             scoreText = `<strong>${m.homeScore}</strong> - <strong>${m.awayScore}</strong>`;
         }
-        const isUserMatch =
-          m.home ===
-            (data.table ? data.table.find((t) => t.isUser)?.id : "meu_time") ||
-          m.away ===
-            (data.table ? data.table.find((t) => t.isUser)?.id : "meu_time");
+        const isUserMatch = m.home === userTeamId || m.away === userTeamId;
         const bg = isUserMatch ? "rgba(0, 255, 136, 0.1)" : "#1a1a1a";
         const border = isUserMatch ? "#00aaff" : "#333";
 
-        phaseDiv.innerHTML += `
+        rowsHtml.push(`
               <div style="display:flex; justify-content:space-between; align-items:center; background:${bg}; border: 1px solid ${border}; padding: 10px; border-radius: 8px; margin-bottom: 5px;">
                   <div style="flex:1; text-align:right; display:flex; align-items:center; justify-content:flex-end; gap:8px;">
-                      <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "#00aaff" : "#fff"}">${normalizeTeamName(hName)}</span>
+                      <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "#00aaff" : "#fff"}">${escapeHtml(normalizeTeamName(hName))}</span>
                       ${getTeamLogoHTML(hName)}
                   </div>
                   <div style="margin: 0 20px; color:var(--warning); font-size:1rem; min-width: 90px; text-align:center;">${scoreText}</div>
                   <div style="flex:1; text-align:left; display:flex; align-items:center; justify-content:flex-start; gap:8px;">
                       ${getTeamLogoHTML(aName)}
-                      <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "#00aaff" : "#fff"}">${normalizeTeamName(aName)}</span>
+                      <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "#00aaff" : "#fff"}">${escapeHtml(normalizeTeamName(aName))}</span>
                   </div>
-              </div>`;
+              </div>`);
       });
+      phaseDiv.innerHTML = rowsHtml.join("");
       knockoutContainer.appendChild(phaseDiv);
     }
     container.appendChild(knockoutContainer);
   }
+
+  if (window.lucide) window.lucide.createIcons();
+  loadBadgesLazy();
+  loadLeagueLogosLazy();
 }
 
 /**
@@ -664,35 +697,35 @@ export async function renderSeasonHistory() {
 export async function renderCup() {
   const data = await Storage.getLeagueData();
   const container = document.getElementById("cupBracket");
+  if (!container) return;
   if (!data || !data.cup) {
     container.innerHTML =
       "<div style='text-align:center; color:#888; padding:20px;'>Crie uma nova Liga para gerar a Copa Nacional!</div>";
     return;
   }
   container.innerHTML = "";
+  const flatTeams = (data.divisions || []).flatMap((d) => d.table);
+  const getTeamName = (id) => {
+    const t = flatTeams.find((x) => x.id === id);
+    if (t) return t.name;
+    const ct = data.cup.teams?.find((x) => x.id === id);
+    if (ct) return ct.name;
+    return "Desconhecido";
+  };
+
   if (data.cup.finished) {
-    const flatTeams = data.divisions.flatMap((d) => d.table);
-    const winnerTeam = flatTeams.find((t) => t.id === data.cup.winner);
-    container.innerHTML = `<h3 style='color:var(--warning); text-align:center; margin-bottom:20px;'>🏆 O ${winnerTeam?.name} é o Campeão da Copa!</h3>`;
+    const winnerName = getTeamName(data.cup.winner);
+    container.innerHTML = `<h3 style='color:var(--warning); text-align:center; margin-bottom:20px;'>🏆 O ${escapeHtml(normalizeTeamName(winnerName))} é o Campeão da Copa!</h3>`;
   }
+
+  const userTeamId = getUserTeamId(data);
   for (let i = data.cup.phases.length - 1; i >= 0; i--) {
     const phaseMatches = data.cup.phases[i];
-    const phaseName = data.cup.phaseNames[i];
-    const flatTeams = data.divisions.flatMap((d) => d.table);
-
-    const getTeamName = (id) => {
-      let t = flatTeams.find((x) => x.id === id);
-      if (t) return t.name;
-      if (data.cup.teams) {
-        let ct = data.cup.teams.find((x) => x.id === id);
-        if (ct) return ct.name;
-      }
-      return "Desconhecido";
-    };
+    const phaseName = data.cup.phaseNames[i] || "Copa";
 
     const phaseDiv = document.createElement("div");
     phaseDiv.style.marginBottom = "15px";
-    phaseDiv.innerHTML = `<h4 style="color:var(--accent); margin-bottom: 10px; border-bottom: 1px solid #333; padding-bottom: 5px;">${getCompetitionLogoHTML("Copa")} ${phaseName}</h4>`;
+    const rowsHtml = [`<h4 style="color:var(--accent); margin-bottom: 10px; border-bottom: 1px solid #333; padding-bottom: 5px;">${getCompetitionLogoHTML("Copa")} ${escapeHtml(phaseName)}</h4>`];
 
     phaseMatches.forEach((m) => {
       const hName = getTeamName(m.home);
@@ -705,42 +738,44 @@ export async function renderCup() {
           scoreText = `<strong>${m.homeScore}</strong> - <strong>${m.awayScore}</strong>`;
       }
 
-      const isUserMatch =
-        m.home ===
-          (data.table ? data.table.find((t) => t.isUser)?.id : "meu_time") ||
-        m.away ===
-          (data.table ? data.table.find((t) => t.isUser)?.id : "meu_time");
+      const isUserMatch = m.home === userTeamId || m.away === userTeamId;
       const bg = isUserMatch ? "rgba(0, 255, 136, 0.1)" : "#1a1a1a";
       const border = isUserMatch ? "var(--accent)" : "#333";
 
-      phaseDiv.innerHTML += `
+      rowsHtml.push(`
             <div style="display:flex; justify-content:space-between; align-items:center; background:${bg}; border: 1px solid ${border}; padding: 10px; border-radius: 8px; margin-bottom: 5px;">
                 <div style="flex:1; text-align:right; display:flex; align-items:center; justify-content:flex-end; gap:8px;">
-                    <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "var(--accent)" : "#fff"}">${normalizeTeamName(hName)}</span>
+                    <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "var(--accent)" : "#fff"}">${escapeHtml(normalizeTeamName(hName))}</span>
                     ${getTeamLogoHTML(hName)}
                 </div>
                 <div style="margin: 0 20px; color:var(--warning); font-size:1rem; min-width: 90px; text-align:center;">${scoreText}</div>
                 <div style="flex:1; text-align:left; display:flex; align-items:center; justify-content:flex-start; gap:8px;">
                     ${getTeamLogoHTML(aName)}
-                    <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "var(--accent)" : "#fff"}">${normalizeTeamName(aName)}</span>
+                    <span style="font-weight:${isUserMatch ? "bold" : "normal"}; color:${isUserMatch ? "var(--accent)" : "#fff"}">${escapeHtml(normalizeTeamName(aName))}</span>
                 </div>
-            </div>`;
+            </div>`);
     });
+    phaseDiv.innerHTML = rowsHtml.join("");
     container.appendChild(phaseDiv);
   }
+
+  if (window.lucide) window.lucide.createIcons();
+  loadBadgesLazy();
+  loadLeagueLogosLazy();
 }
 
 export async function renderLeagueScorers() {
   const filter = document.getElementById("statsCompFilter")?.value || "total";
   const squadData = await Storage.getSquad();
+  if (!Array.isArray(squadData)) return;
 
   const renderTable = (tbodyId, type) => {
     const tbody = document.getElementById(tbodyId);
     if (!tbody) return;
     tbody.innerHTML = "";
 
-    let players = [...squadData];
-    let stats = [];
+    const players = squadData.filter(Boolean);
+    const stats = [];
 
     players.forEach((p) => {
       let val = 0;
@@ -768,7 +803,7 @@ export async function renderLeagueScorers() {
       const row = document.createElement("tr");
       row.innerHTML = `
         <td style="text-align: center;">${i + 1}</td>
-        <td style="text-align: left;">${s.name}</td>
+        <td style="text-align: left;">${escapeHtml(s.name)}</td>
         <td style="font-weight: bold; color: ${tbodyId === "leagueRatingsBody" ? "var(--warning)" : "var(--accent)"};">
             ${tbodyId === "leagueRatingsBody" ? s.value.toFixed(1) : s.value}
         </td>

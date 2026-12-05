@@ -1,3 +1,5 @@
+import { escapeHtml } from "../core/appUtils.js";
+
 export function getRatingColor(rating) {
   if (rating >= 85) return "var(--rating-top)";
   if (rating >= 75) return "var(--rating-high)";
@@ -47,8 +49,8 @@ export function getCompetitionLogoHTML(name) {
 
   return `
     <div style="display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-right: 8px; flex-shrink: 0; position: relative;">
-      <img class="league-logo-img" data-league="${name}" 
-        referrerpolicy="no-referrer" crossorigin="anonymous"
+      <img class="league-logo-img" data-league="${escapeHtml(name)}" 
+        referrerpolicy="no-referrer"
         style="width: 24px; height: 24px; object-fit: contain; display: none;" 
         onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"
         onload="this.style.display='block';this.nextElementSibling.style.display='none';">
@@ -64,77 +66,56 @@ export function getFlag(nation) {
   if (nation === "INT")
     return `<svg viewBox="0 0 24 24" width="16" height="16" fill="var(--warning)" style="vertical-align: middle; margin-right: 4px;"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>`;
 
-  const code = (nation || "").toUpperCase();
+  const code = (nation || "").trim().toUpperCase();
   const fifaToIso = {
-    BRA: "br",
-    ARG: "ar",
-    GER: "de",
-    ESP: "es",
-    FRA: "fr",
-    ITA: "it",
-    ENG: "gb-eng",
-    POR: "pt",
-    NED: "nl",
-    BEL: "be",
-    USA: "us",
-    MEX: "mx",
-    COL: "co",
-    URU: "uy",
-    CHI: "cl",
-    PAR: "py",
-    ECU: "ec",
-    PER: "pe",
-    VEN: "ve",
-    BOL: "bo",
-    CRO: "hr",
-    SRB: "rs",
-    SUI: "ch",
-    DEN: "dk",
-    SWE: "se",
-    NOR: "no",
-    POL: "pl",
-    TUR: "tr",
-    RUS: "ru",
-    UKR: "ua",
-    GRE: "gr",
-    AUT: "at",
-    CZE: "cz",
-    HUN: "hu",
-    ROU: "ro",
-    BUL: "bg",
-    SVK: "sk",
-    FIN: "fi",
-    IRL: "ie",
-    SCO: "gb-sct",
-    WAL: "gb-wls",
-    NIR: "gb-nir",
-    JPN: "jp",
-    KOR: "kr",
-    CHN: "cn",
-    AUS: "au",
-    KSA: "sa",
-    UAE: "ae",
-    QAT: "qa",
-    EGY: "eg",
-    MAR: "ma",
-    ALG: "dz",
-    TUN: "tn",
-    SEN: "sn",
-    NGA: "ng",
-    GHA: "gh",
-    CIV: "ci",
-    CMR: "cm",
-    RSA: "za",
+    BRA: "br", ARG: "ar", GER: "de", ESP: "es", FRA: "fr", ITA: "it",
+    ENG: "gb-eng", POR: "pt", NED: "nl", BEL: "be", USA: "us", MEX: "mx",
+    COL: "co", URU: "uy", CHI: "cl", PAR: "py", ECU: "ec", PER: "pe",
+    VEN: "ve", BOL: "bo", CRO: "hr", SRB: "rs", SUI: "ch", DEN: "dk",
+    SWE: "se", NOR: "no", POL: "pl", TUR: "tr", RUS: "ru", UKR: "ua",
+    GRE: "gr", AUT: "at", CZE: "cz", HUN: "hu", ROU: "ro", BUL: "bg",
+    SVK: "sk", FIN: "fi", IRL: "ie", SCO: "gb-sct", WAL: "gb-wls", NIR: "gb-nir",
+    JPN: "jp", KOR: "kr", CHN: "cn", AUS: "au", KSA: "sa", UAE: "ae",
+    QAT: "qa", EGY: "eg", MAR: "ma", ALG: "dz", TUN: "tn", SEN: "sn",
+    NGA: "ng", GHA: "gh", CIV: "ci", CMR: "cm", RSA: "za",
+  };
+  const nameToIso = {
+    brazil: "br", brasil: "br", argentina: "ar", germany: "de", spain: "es",
+    france: "fr", italy: "it", england: "gb-eng", scotland: "gb-sct",
+    wales: "gb-wls", "northern ireland": "gb-nir", portugal: "pt",
+    holland: "nl", netherlands: "nl", belgium: "be", uruguay: "uy",
+    colombia: "co", chile: "cl", paraguay: "py", ecuador: "ec", peru: "pe",
+    venezuela: "ve", bolivia: "bo", mexico: "mx", "united states": "us",
+    usa: "us", canada: "ca", japan: "jp", "korea republic": "kr",
+    "south korea": "kr", china: "cn", "china pr": "cn", australia: "au",
+    morocco: "ma", senegal: "sn", nigeria: "ng", egypt: "eg", algeria: "dz",
+    tunisia: "tn", ghana: "gh", cameroon: "cm", "ivory coast": "ci",
+    "cote d'ivoire": "ci", "south africa": "za", croatia: "hr", serbia: "rs",
+    switzerland: "ch", austria: "at", poland: "pl", denmark: "dk",
+    sweden: "se", norway: "no", turkey: "tr", "turkiye": "tr", ukraine: "ua",
+    "czech republic": "cz", czechia: "cz", ireland: "ie",
+    "republic of ireland": "ie", greece: "gr", romania: "ro", hungary: "hu",
+    slovakia: "sk", slovenia: "si", "bosnia and herzegovina": "ba",
+    albania: "al", georgia: "ge", iceland: "is", finland: "fi",
+    "saudi arabia": "sa", russia: "ru", bulgaria: "bg", "costa rica": "cr",
+    jamaica: "jm", panama: "pa", mali: "ml", "burkina faso": "bf",
+    "dr congo": "cd", guinea: "gn", angola: "ao", mozambique: "mz",
+    "cape verde": "cv", "new zealand": "nz", iran: "ir", qatar: "qa",
+    "united arab emirates": "ae", israel: "il", luxembourg: "lu",
+    montenegro: "me", "north macedonia": "mk", kosovo: "xk",
   };
 
-  let lowerCode = fifaToIso[code] || nation.toLowerCase();
+  let lowerCode =
+    fifaToIso[code] ||
+    nameToIso[nation.trim().toLowerCase()] ||
+    nation.trim().toLowerCase();
 
   if (lowerCode === "en") lowerCode = "gb-eng";
   if (lowerCode === "wa") lowerCode = "gb-wls";
   if (lowerCode === "sc") lowerCode = "gb-sct";
   if (lowerCode === "ni") lowerCode = "gb-nir";
 
-  return `<img src="https://flagcdn.com/${lowerCode}.svg" width="16" height="12" style="vertical-align: middle; margin-right: 4px; border-radius: 2px; object-fit: cover;" alt="${nation}">`;
+  return `<img src="https://flagcdn.com/${encodeURIComponent(lowerCode)}.svg" width="16" height="12" style="vertical-align: middle; margin-right: 4px; border-radius: 2px; object-fit: cover;" alt="${escapeHtml(nation)}">`;
 }
 
 export function getFormArrowConfig(form) {
@@ -233,20 +214,20 @@ export function drawRadar(canvasId, stats1, stats2 = null, isGK = false) {
   const getVals = (s) =>
     isGK
       ? [
-        s.sal || s.div || s.def || 75,
-        s.man || s.han || s.def || 75,
-        s.rep || s.kic || s.pas || 60,
-        s.ref || s.def || 75,
-        s.vel || s.spd || s.pac || 40,
-        s.pos || s.def || 75,
+        s.alc ?? s.sal ?? s.div ?? 75,
+        s.seg ?? s.man ?? s.han ?? 75,
+        s.esp ?? s.rep ?? s.kic ?? 60,
+        s.ref ?? s.def ?? 75,
+        s.vel ?? s.spd ?? s.pac ?? 40,
+        s.pos ?? s.def ?? 75,
       ].map((v) => v / 100)
       : [
-        s.vel || s.pac || s.spd || 50,
-        s.fin || s.sho || s.atk || 50,
-        s.pas || 50,
-        s.dri || s.atk || 50,
-        s.def || 50,
-        s.fis || s.phy || s.str || 50,
+        s.vel ?? s.pac ?? s.spd ?? 50,
+        s.fin ?? s.sho ?? s.atk ?? 50,
+        s.pas ?? 50,
+        s.dri ?? s.atk ?? 50,
+        s.def ?? 50,
+        s.fis ?? s.phy ?? s.str ?? 50,
       ].map((v) => v / 100);
 
   const drawPolygon = (playerStats, fillColor, strokeColor) => {
@@ -300,14 +281,14 @@ export function renderStatsNumbers(stats1, stats2 = null, isGK = false, containe
   labels.forEach((l) => {
     let defVal = 50;
     if (isGK) {
-      if (["sal", "man", "ref", "pos"].includes(l.key)) defVal = 75;
-      else if (l.key === "rep") defVal = 60;
+      if (["alc", "seg", "sal", "man", "ref", "pos"].includes(l.key)) defVal = 75;
+      else if (l.key === "esp" || l.key === "rep") defVal = 60;
       else if (l.key === "vel") defVal = 40;
       else if (l.key === "sta") defVal = 50;
     } else {
       if (l.key === "sta") defVal = 75;
     }
-    const v1 = s1[l.key] || s1[l.fallback] || defVal;
+    const v1 = s1[l.key] ?? s1[l.fallback] ?? defVal;
     let p2Html = "",
       vsHtml = "",
       classV1 = "";
@@ -458,15 +439,17 @@ export function getTeamLogoHTML(teamName, leagueName = "") {
       : realName.substring(0, 2)
   ).toUpperCase();
 
+  const safeReal = escapeHtml(realName);
+  const safeLeague = escapeHtml(leagueName);
   return `
     <div style="width: 24px; height: 24px; position: relative; flex-shrink: 0;">
-      <img class="team-badge-img" data-name="${realName}" data-league="${leagueName}"
-        referrerpolicy="no-referrer" crossorigin="anonymous"
+      <img class="team-badge-img" data-name="${safeReal}" data-league="${safeLeague}"
+        referrerpolicy="no-referrer"
         style="width: 24px; height: 24px; object-fit: contain; display: none;" 
         onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"
         onload="this.style.display='block';this.nextElementSibling.style.display='none';">
-      <div class="team-badge-fallback" style="width: 24px; height: 24px; border-radius: 50%; background: linear-gradient(135deg, ${color}, #111); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 0.65rem; font-weight: 900; border: 1px solid ${borderCol}; box-shadow: 0 2px 4px rgba(0,0,0,0.5);" title="${realName}">
-        ${initials}
+      <div class="team-badge-fallback" style="width: 24px; height: 24px; border-radius: 50%; background: linear-gradient(135deg, ${color}, #111); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 0.65rem; font-weight: 900; border: 1px solid ${borderCol}; box-shadow: 0 2px 4px rgba(0,0,0,0.5);" title="${safeReal}">
+        ${escapeHtml(initials)}
       </div>
     </div>
   `;

@@ -1,5 +1,5 @@
-import { calculateOVR } from "./appCore.js";
-import { calculateMarketValue } from "./appUtils.js";
+import { calculateOVR, applyStatDeltaToOvr } from "./appCore.js";
+import { calculateMarketValue, isGoalkeeper } from "./appUtils.js";
 
 /**
  * Retorna a categoria de potencial de desenvolvimento do jogador com base na idade
@@ -52,7 +52,8 @@ export function getEvolutionSpeedMultiplier(player, squad) {
 
   // 3. Modificador por Frequência de Jogos (Ritmo)
   let freqMult = 1.0;
-  const maxMatches = Math.max(...squad.map((pl) => pl.matchesPlayed || 0), 1);
+  const validSquad = (squad || []).filter(Boolean);
+  const maxMatches = Math.max(...validSquad.map((pl) => pl.matchesPlayed || 0), 1);
   const freq = played / maxMatches;
 
   if (played === 0) {
@@ -74,17 +75,17 @@ export function getEvolutionSpeedMultiplier(player, squad) {
  * @returns {Array} Lista de atributos que aumentaram: [{ attr, label, oldVal, newVal }]
  */
 export function trainPlayer(player, focus, squad) {
-  const isGK = player.aptitude && player.aptitude[0] === "GOL";
+  if (!player) return [];
+  const isGK = isGoalkeeper(player);
   let targetStats = [];
 
   // Mapeamento dos Focos
   const focusLower = (focus || "fisico").toLowerCase();
   if (isGK) {
-    // Para goleiros, qualquer foco tático padrão reverte para habilidades de goleiro
     if (focusLower === "fisico") {
-      targetStats = ["sta", "fis", "vel"];
+      targetStats = ["sta", "vel", "alc"];
     } else {
-      targetStats = ["ref", "pos", "alc"]; // Foco principal de goleiro
+      targetStats = ["ref", "pos", "alc", "seg", "esp"];
     }
   } else {
     if (focusLower === "ataque") {
@@ -93,11 +94,7 @@ export function trainPlayer(player, focus, squad) {
       targetStats = ["pas", "dri", "fis"];
     } else if (focusLower === "defesa") {
       targetStats = ["def", "fis", "sta"];
-    } else if (focusLower === "goleiro") {
-      // Se for de linha e treinar goleiro por engano, redireciona ao físico
-      targetStats = ["sta", "fis", "vel"];
     } else {
-      // fisico
       targetStats = ["sta", "fis", "vel"];
     }
   }
@@ -124,6 +121,9 @@ export function trainPlayer(player, focus, squad) {
     esp: "Espalmada",
   };
 
+  const pos = player.aptitude?.[0] || null;
+  const beforeCalc = calculateOVR(stats, 0, isGK, pos);
+
   targetStats.forEach((attr) => {
     if (stats[attr] !== undefined && stats[attr] < 99) {
       if (Math.random() < finalChance) {
@@ -140,18 +140,12 @@ export function trainPlayer(player, focus, squad) {
   });
 
   if (upgrades.length > 0) {
-    // Atualizar OVR
-    const oldOvr = player.rating || player.ovr || 75;
-    player.rating = calculateOVR(
-      player.stats,
-      player.form || 0,
-      isGK,
-      player.aptitude ? player.aptitude[0] : null
-    );
-    player.ovr = Math.round(player.rating);
+    const afterCalc = calculateOVR(stats, 0, isGK, pos);
+    const safeDelta = Math.max(upgrades.length * 0.25, afterCalc - beforeCalc);
+    applyStatDeltaToOvr(player, beforeCalc, beforeCalc + safeDelta);
 
-    // Atualizar Valor de Mercado
-    player.marketValue = calculateMarketValue(player.rating, player.age || 25);
+    // Atualizar Valor de Mercado a partir do OVR base (sem forma temporária)
+    player.marketValue = calculateMarketValue(player.ovr, player.age || 25);
   }
 
   return upgrades;
@@ -165,13 +159,19 @@ export function trainPlayer(player, focus, squad) {
  */
 export function runWeeklyTraining(squad, slots) {
   const evolutionLogs = [];
+  const seenIds = new Set();
+  const validSquad = (squad || []).filter(Boolean);
 
   slots.forEach((slot) => {
     if (!slot || !slot.playerId) return;
-    const player = squad.find((p) => p.id === parseInt(slot.playerId, 10));
-    if (!player) return;
+    const key = String(slot.playerId);
+    if (seenIds.has(key)) return;
+    seenIds.add(key);
 
-    const upgrades = trainPlayer(player, slot.focus, squad);
+    const player = validSquad.find((p) => String(p.id) === key);
+    if (!player || player.matchStatus === "injury") return;
+
+    const upgrades = trainPlayer(player, slot.focus, validSquad);
     if (upgrades.length > 0) {
       evolutionLogs.push({
         playerName: player.name,
